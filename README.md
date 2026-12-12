@@ -1,3 +1,5 @@
+**Agentry for Mac** · [Build and use the new floating desktop app](desktop/README.md) on the `next` branch. The original Go CLI is documented below.
+
 ```
                                  
                                  
