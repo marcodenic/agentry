@@ -38,6 +38,7 @@ type Job struct {
 	Archived, RetryModel                                   bool
 }
 type Request struct {
+	Instructions                                                  string
 	WaitMS                                                        int
 	Revision                                                      string
 	Action, Project, ID, Text, Image, PromptID, Lead, WorkerModel string
@@ -126,7 +127,7 @@ func (j *Job) describeFailure() {
 	}
 	text, _ := j.rejectedInput()
 	j.RetryModel = text != ""
-	last.Text = fallback(e.Message, "Codex could not access the selected model.") + " Check Agent 0 in Settings or update Codex."
+	last.Text = fallback(e.Message, "Codex could not access the selected model.") + " Check your Codex model and account access, then retry."
 	j.Update = shorten(last.Text, 480)
 }
 func (b *board) save(j *Job) {

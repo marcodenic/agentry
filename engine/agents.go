@@ -44,11 +44,10 @@ func codexExecutable() string {
 	return "codex"
 }
 
-const instructions = `You are Agent 0, the user's lead in Agentry. Work in the selected checkout on its current branch. Never create worktrees or switch branches. Own the outcome. Prefer the agentry_delegate tool for bounded implementation and independent reviews. Use agentry_research to fan out two or three independent read-only investigations in parallel. Use a single writer. You may delegate multiple times. Never launch another harness via shell. Give each worker a specific scope and acceptance criteria. Inspect its changes yourself, run relevant checks and send work back if necessary. For questions requiring the user, call agentry_ask. Keep progress updates short. Finish with the result, changes, checks actually run, and any outstanding risks. Earlier messages are conversation history. Recheck current files as needed and never treat past approvals as permission for new actions. Do not commit, publish, or send messages unless explicitly requested.`
-
 func tool(name, desc, field string, review bool) obj {
 	props := obj{field: obj{"type": "string"}}
 	if review {
+		props["model"] = modelOption()
 		props["readOnly"] = obj{"type": "boolean", "description": "Use true for investigation or review, false for implementation."}
 	}
 	return obj{"type": "function", "name": name, "description": desc, "inputSchema": obj{"type": "object", "properties": props, "required": []string{field}, "additionalProperties": false}}
@@ -138,13 +137,13 @@ func (b *board) handleRequest(j *Job, live *run, method string, p obj) (obj, err
 			if len(briefs) < 2 || len(briefs) > 3 {
 				return toolResult("Supply 2–3 independent tasks", false), nil
 			}
-			return b.team(j, live.ctx, briefs, true), nil
+			return b.delegate(j, live, briefs, true, args)
 		case "agentry_delegate":
 			task := str(args, "task")
 			if strings.TrimSpace(task) == "" {
 				return toolResult("Missing task", false), nil
 			}
-			return b.team(j, live.ctx, []string{task}, args["readOnly"] == true), nil
+			return b.delegate(j, live, []string{task}, args["readOnly"] == true, args)
 		}
 		return toolResult("Unknown tool", false), nil
 	}
@@ -338,7 +337,7 @@ func (b *board) lead(j *Job, live *run, r Request, prior []Event) (string, error
 				if e = enc.Encode(obj{"method": "initialized"}); e != nil {
 					return "", e
 				}
-				params := obj{"cwd": j.Project, "developerInstructions": instructions, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+				params := obj{"cwd": j.Project, "developerInstructions": instructions(r.Instructions), "approvalPolicy": "on-request", "sandbox": "workspace-write"}
 				if model := fallback(j.Lead, os.Getenv("AGENTRY_LEAD_MODEL")); model != "" {
 					params["model"] = model
 				}
@@ -427,14 +426,14 @@ func (b *board) lead(j *Job, live *run, r Request, prior []Event) (string, error
 }
 
 func researchTool() obj {
-	return obj{"name": "agentry_research", "type": "function", "description": "Run two or three independent read-only Claude investigations concurrently. Returns findings to the lead.", "inputSchema": obj{"type": "object", "properties": obj{"tasks": obj{"type": "array", "items": obj{"type": "string"}, "minItems": 2, "maxItems": 3}}, "required": []string{"tasks"}, "additionalProperties": false}}
+	return obj{"name": "agentry_research", "type": "function", "description": "Run two or three independent read-only Claude investigations concurrently. Returns findings to the lead.", "inputSchema": obj{"type": "object", "properties": obj{"model": modelOption(), "tasks": obj{"type": "array", "items": obj{"type": "string"}, "minItems": 2, "maxItems": 3}}, "required": []string{"tasks"}, "additionalProperties": false}}
 }
-func (b *board) team(j *Job, ctx context.Context, briefs []string, readonly bool) obj {
+func (b *board) team(j *Job, ctx context.Context, briefs []string, readonly bool, model string) obj {
 	b.Lock()
 	j.Workers = make([]Worker, len(briefs))
 	for i, brief := range briefs {
 		j.Workers[i] = Worker{fmt.Sprintf("Claude %d", i+1), brief, "Starting"}
-		j.note("Brief · "+j.Workers[i].Name, brief)
+		j.note("Brief · "+j.Workers[i].Name+" · "+model, brief)
 	}
 	j.Status = "Delegating"
 	j.Update = fmt.Sprintf("Running %d worker(s)", len(briefs))
@@ -446,7 +445,7 @@ func (b *board) team(j *Job, ctx context.Context, briefs []string, readonly bool
 	failed := false
 	for i, brief := range briefs {
 		wg.Go(func() {
-			res, err := b.worker(j, ctx, brief, readonly, i)
+			res, err := b.worker(j, ctx, brief, readonly, i, model)
 			b.Lock()
 			defer b.Unlock()
 			w := &j.Workers[i]
@@ -468,7 +467,7 @@ func (b *board) team(j *Job, ctx context.Context, briefs []string, readonly bool
 	b.change(j, "Checking", "Agent 0 is reviewing the handoff", "")
 	return toolResult(strings.Join(answers, "\n\n"), !failed)
 }
-func (b *board) worker(j *Job, parent context.Context, brief string, readonly bool, index int) (string, error) {
+func (b *board) worker(j *Job, parent context.Context, brief string, readonly bool, index int, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
 	tools := "Read,Glob,Grep"
@@ -477,7 +476,7 @@ func (b *board) worker(j *Job, parent context.Context, brief string, readonly bo
 		tools += ",Edit,Write"
 		mode = "acceptEdits"
 	}
-	cmd, closePipes, e := b.process(ctx, j.Project, executable("AGENTRY_CLAUDE", "claude"), "-p", "--no-session-persistence", "--model", fallback(j.WorkerModel, fallback(os.Getenv("AGENTRY_WORKER_MODEL"), "opus")), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--tools", tools, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}")
+	cmd, closePipes, e := b.process(ctx, j.Project, executable("AGENTRY_CLAUDE", "claude"), "-p", "--no-session-persistence", "--model", model, "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--tools", tools, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}")
 	if e != nil {
 		return "", e
 	}

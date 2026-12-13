@@ -1,5 +1,6 @@
 mod board;
 mod bots;
+mod header;
 use super::{State, bot::Look, client::Job};
 use rune::{
     Color, Cx, Cycle, DotCycle, DotCycleDot, El, FileDialogOptions, ScrollSpec, SurfaceFit,
@@ -337,21 +338,43 @@ fn composer(s: &State, j: Option<&Job>, t: Theme) -> El {
         controls = controls.child(mono(name(&j.project), 12., t.muted).shrink().truncate());
     } else {
         controls = controls.child(
-            t.button("projects", format!("{}  ⌄", name(&s.project)), |s, tx| {
-                if s.projects.is_empty() {
-                    s.add_project(tx)
-                } else {
-                    s.picker = !s.picker;
-                    s.archive = false
-                }
-            })
-            .shrink()
-            .fill(t.bg),
+            row()
+                .key("projects")
+                .role("button")
+                .label(format!("Choose project, {}", name(&s.project)))
+                .focusable(true)
+                .h(32.)
+                .radius(9.)
+                .px(10.)
+                .gap(3.)
+                .center_y()
+                .hover(t.line)
+                .child(
+                    label(name(&s.project), 14., 540., t.ink)
+                        .shrink()
+                        .truncate()
+                        .min_w(0.)
+                        .key("project-name"),
+                )
+                .child(header::symbol(header::DOWN, t.ink, 1.9).key("chevron"))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    if s.projects.is_empty() {
+                        s.add_project(tx)
+                    } else {
+                        s.picker = !s.picker;
+                        s.archive = false
+                    }
+                })
+                .shrink()
+                .fill(t.bg),
         );
     }
     if j.is_none_or(|x| x.prompt.is_empty()) {
-        controls = controls.child(
-            t.button("image", "＋", |_, tx| {
+        controls = controls.child(t.icon(
+            "image",
+            "Attach image",
+            header::symbol(header::PLUS, t.ink, 1.9).key("plus"),
+            |_, tx| {
                 tx.open_file(
                     FileDialogOptions::new().filter("Images", &["png", "jpg", "jpeg", "webp"]),
                     |s: &mut State, p, _| {
@@ -360,9 +383,8 @@ fn composer(s: &State, j: Option<&Job>, t: Theme) -> El {
                         }
                     },
                 )
-            })
-            .label("Attach image"),
-        );
+            },
+        ));
     }
     controls = controls.child(spacer());
     let sending = matches!(
@@ -378,7 +400,7 @@ fn composer(s: &State, j: Option<&Job>, t: Theme) -> El {
             .label("Send")
             .role("button")
             .focusable(true)
-            .size(31., 31.)
+            .size(32., 32.)
             .center()
             .radius(16.)
             .fill(if s.editor.text.trim().is_empty() || s.pending.is_some() {
@@ -390,11 +412,47 @@ fn composer(s: &State, j: Option<&Job>, t: Theme) -> El {
             .child(if sending {
                 activity_dots(t.bg)
             } else {
-                label("↑", 20., 600., t.bg)
+                header::symbol(header::SEND, t.bg, 2.1)
             }),
     );
     box_.child(controls)
 }
+fn decisions(j: &Job, t: Theme, inline: bool) -> El {
+    let button = |action: &'static str, caption: &str| {
+        let id = j.id.clone();
+        let prompt = j.prompt.clone();
+        let key = if inline {
+            format!("{action}-{id}-{prompt}")
+        } else {
+            action.to_owned()
+        };
+        t.button(&key, caption, move |s, _| {
+            if s.connected
+                && s.jobs.iter().any(|job| {
+                    job.id == id
+                        && job.status == "Approval"
+                        && job.prompt == prompt
+                        && !prompt.is_empty()
+                })
+            {
+                s.dispatch(serde_json::json!({"Action":action,"ID":id,"PromptID":prompt}));
+            }
+        })
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(
+            label("Allow this action?", 13., 550., t.amber)
+                .shrink()
+                .truncate(),
+        )
+        .child(spacer())
+        .child(button("deny", "Deny"))
+        .child(button("allow", "Allow once").fill(t.accent.alpha(0.22)))
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.icon {
         return col()
@@ -425,14 +483,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h(if full { 86. } else { 55. });
     if full {
         top = top
-            .child(mono("[●‿●]  AGENTRY", 22., t.accent))
+            .child(header::face(s, cx, t, 22.))
+            .child(mono("AGENTRY", 22., t.accent))
             .child(spacer())
             .child(t.button("exit-full", "Exit  ↙", |s, tx| s.desktop.fullscreen(tx)));
     } else if s.compact {
         let count = s.jobs.iter().filter(|j| j.active()).count();
         let n = s.jobs.iter().filter(|j| !j.prompt.is_empty()).count();
         return root.child(
-            top.child(mono("[●‿●]", 15., t.accent))
+            top.child(header::face(s, cx, t, 15.))
                 .child(label(format!("{count} active"), 14., 550., t.ink))
                 .child(spacer())
                 .child(mono(format!("{n} waiting"), 12., t.amber))
@@ -478,35 +537,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             top = top.child(label("Archive", 14., 550., t.ink))
         }
     } else {
-        top = top
-            .child(mono("[●‿●]", 15., t.accent))
-            .child(label("Agentry", 17., 640., t.ink).shrink().truncate())
-            .child(spacer())
-            .child(
-                t.button("settings", "⚙", |s, _| s.settings = true)
-                    .label("Settings"),
-            )
-            .child(
-                t.button("history", "◷", |s, _| s.archive = true)
-                    .label("Archive"),
-            )
-            .child(t.button(
-                "pin",
-                if s.desktop.pinned { "Pinned" } else { "Pin" },
-                |s, _| s.desktop.toggle_pin(),
-            ))
-            .child(
-                t.button("mini", "−", |s, tx| s.collapse(tx))
-                    .label("Collapse"),
-            )
-            .child(
-                t.button("full", "↗", |s, tx| s.desktop.fullscreen(tx))
-                    .label("Ambient display"),
-            );
+        top = t.toolbar(
+            top.child(header::face(s, cx, t, 15.))
+                .child(label("Agentry", 17., 640., t.ink).shrink().truncate())
+                .child(spacer()),
+            s.desktop.pinned,
+        );
     }
     root = root.child(top).child(rule(t.line));
     if !full && s.settings {
-        return root.child(settings(s, t));
+        return root.child(settings(s, t, cx.window_size().1));
     }
     if !full && s.picker {
         root = root.child(picker(s, t))
@@ -567,16 +607,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if j.status == "Approval" {
             root = root.child(
-                row()
+                col()
                     .key("approval-controls")
                     .w_full()
                     .px(14.)
                     .py(10.)
-                    .gap(8.)
-                    .child(label("Allow this action?", 13., 550., t.amber))
-                    .child(spacer())
-                    .child(t.button("deny", "Deny", |s, _| s.send("deny")))
-                    .child(t.button("allow", "Allow once", |s, _| s.send("allow"))),
+                    .child(decisions(j, t, false)),
             )
         } else if j.status == "Failed" && j.retry_model {
             root = root.child(
@@ -675,7 +711,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     })
 }
-fn settings(s: &State, t: Theme) -> El {
+fn settings(s: &State, t: Theme, height: f32) -> El {
+    let prompt_height = (height - 371.).clamp(132., 500.);
+    let title = row()
+        .w_full()
+        .center_y()
+        .child(mono("AGENTRY.md", 14., t.accent))
+        .child(spacer())
+        .child(t.button("reset-prompt", "Reset to default", |s, _| {
+            s.instructions = super::prompt_editor("");
+        }));
+    let editor = text_input(&s.instructions, TextStyle::new(14., 440.).lh(20.))
+        .key("instructions")
+        .label("Instructions for Agent 0")
+        .w_full()
+        .min_h(prompt_height)
+        .wrap_anywhere()
+        .color(t.ink)
+        .placeholder("Leave blank to use the default instructions", t.muted)
+        .on_edit(|s: &mut State| &mut s.instructions);
+    let note = "Saved when you go back. Changes apply from the next turn. Workers can edit files. Fable requires approval and may cost extra.";
     let mut pane = col()
         .key("prefs")
         .w_full()
@@ -684,34 +739,25 @@ fn settings(s: &State, t: Theme) -> El {
         .px(20.)
         .py(16.)
         .gap(11.)
-        .child(mono("MODELS  /  NEW JOBS", 11., t.accent));
-    for (is_lead, title, hint, field) in [
-        (true, "Agent 0 · Codex", "Use Codex default", &s.lead),
-        (false, "Worker · Claude Code", "opus", &s.worker),
-    ] {
-        pane = pane.child(label(title, 14., 550., t.ink)).child(
-            row()
+        .child(title)
+        .child(
+            col()
                 .w_full()
-                .h(38.)
-                .px(11.)
-                .center_y()
+                .px(12.)
+                .py(10.)
+                .radius(10.)
                 .fill(t.chip)
-                .radius(9.)
                 .child(
-                    text_input(field, TextStyle::new(14., 450.))
-                        .key(if is_lead { "lead" } else { "worker" })
-                        .label(title)
-                        .single_line()
-                        .placeholder(hint, t.muted)
-                        .color(t.ink)
+                    col()
+                        .key("prompt-scroll")
                         .w_full()
-                        .on_edit(
-                            move |s: &mut State| if is_lead { &mut s.lead } else { &mut s.worker },
-                        ),
+                        .h(prompt_height)
+                        .scroll(ScrollSpec::default())
+                        .child(editor),
                 ),
-        );
-    }
-    pane=pane.child(label("Model retries also use the current Agent 0 setting. Workers may edit files. Agent 0 runs commands and checks the result.",13.,420.,t.muted).wrap().w_full()).child(rule(t.line));
+        )
+        .child(label(note, 13., 420., t.muted).wrap().w_full())
+        .child(rule(t.line));
     for (key, title, value) in [
         ("auto", "Fullscreen when idle", s.idle),
         ("privacy", "Hide details in fullscreen", s.privacy),
@@ -738,5 +784,14 @@ fn settings(s: &State, t: Theme) -> El {
                 ),
         )
     }
-    pane.child(label("BIGAGENT receives job titles and activity details on localhost. Settings save when you go back.",12.,420.,t.muted).wrap().w_full())
+    pane.child(
+        label(
+            "BIGAGENT receives job titles and activity details on localhost.",
+            12.,
+            420.,
+            t.muted,
+        )
+        .wrap()
+        .w_full(),
+    )
 }

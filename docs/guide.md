@@ -2,7 +2,7 @@
 
 ## The board
 
-Show or hide Agentry with **⌘⇧Space**. Drag the header to move the panel. It starts unpinned. Use **Pin** to keep it above other windows for this session. You can also collapse it to a strip or expand it to fill the display.
+Show or hide Agentry with **⌘⇧Space**. Drag the header to move the panel. It starts unpinned. Click the pushpin to keep it above other windows for this session. A filled pin means it’s on. The face beside Agentry blinks when idle and changes expression as jobs run, reply or wait for you. Reduce Motion keeps it still. You can also collapse it to a strip or expand it to fill the display.
 
 The folder in the composer sets the destination for the next job. The board still shows jobs across projects. Active jobs share the space above the composer. Expanded jobs show elapsed time and the latest update. Finished jobs appear below them. Drop a folder on the panel or open the folder menu to add one. Only use folders you trust.
 
@@ -22,7 +22,7 @@ Attach a PNG, JPEG, or WebP with **+** or drop it onto the window. Agentry refer
 
 Open a job to follow the reply as it arrives. Scroll up to read earlier messages, then return to the bottom to resume following. Switching jobs keeps each draft separate.
 
-- **Needs you** means Agent 0 has a question. **Approval** means a command or file change needs your decision. Allow and Deny apply once and leave any draft and attachment in the editor.
+- **Needs you** means Agent 0 has a question. **Approval** shows the full request on the board. Read it, then choose **Allow once** or **Deny** under that job. The decision applies only to that request. Your draft and attachment stay in the editor. You can still open the job to see its history. Fullscreen stays read-only.
 - **Delegating** means Claude Code is working on part of the task. You can type a follow-up now. Agentry waits for the worker to hand back its result before sending it.
 - **Review** means Agent 0 returned a result. Check the files and test output before choosing **Mark done**. Continue the conversation if something needs another pass.
 
@@ -46,11 +46,19 @@ With automatic fullscreen enabled and work in progress, Agentry requests display
 
 In **Settings**, hide job details in fullscreen or turn off automatic presentation. If you also use BIGAGENT, enable automatic fullscreen in only one app. The optional relay sends titles, status, and activity to `127.0.0.1:19777`. These can include paths, commands, and text.
 
+## Give Agent 0 instructions
+
+Open **Settings** (⌘,) and edit **AGENTRY.md**. Write in plain language. For example, “Handle implementation yourself. Ask Opus to review changes to the database before you finish.”
+
+Return to the board to save. Changes apply to new jobs and follow-up turns. A running turn keeps its original instructions. **Reset to default** restores the [built-in prompt](../engine/AGENTRY.md). Clearing the field has the same effect when you leave Settings. Agentry stores edits in your local preferences and sends them to Codex. Keep secrets out of the prompt.
+
 ## Models and permissions
 
 Agentry uses the signed-in CLIs. It prefers the Codex binary bundled with ChatGPT or Codex under `/Applications`, then checks the executable search path, including `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. [Environment overrides](../CONTRIBUTING.md#local-overrides) take precedence for executable paths.
 
-Model changes in Settings apply to new jobs. By default the lead uses your local Codex model and workers use Claude’s `opus` alias. Use models your accounts can access. If Codex rejects a model before starting, change the setting and choose **Retry** to resend the message and attachment in the same job.
+Agent 0 uses your configured Codex default. For delegated work it can choose the Claude Code aliases `opus` and `fable`. Opus is the default. Before a Fable call, Agentry asks for approval and shows the tasks it would receive. [Fable can use additional credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits). Model availability and alias versions depend on your account, provider and installed CLI. Keep the CLIs up to date.
+
+Editing the prompt guides delegation. It cannot change your provider access or pin Agent 0 to a specific model. Older jobs can retain their model choices. To switch to current defaults, start a new job. If Codex rejects a model before starting, check your Codex settings and use **Retry** to resend the original input.
 
 Codex runs with workspace write access and on-request approvals. Extra permission grants are denied. The lead can ask for a decision, delegate to one worker, or ask two or three workers to research in parallel. Research workers can read and search. Implementation workers can also edit and write automatically. Workers have a 30-minute timeout. The tool list excludes shell and delegation commands, but local configuration and hooks can still affect execution.
 

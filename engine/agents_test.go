@@ -34,6 +34,8 @@ func waitFor(t *testing.T, b *board, status string) *Job {
 	return nil
 }
 func TestTeam(t *testing.T) {
+	t.Setenv("AGENTRY_WORKER_MODEL", "")
+	t.Setenv("AGENTRY_LEAD_MODEL", "")
 	dir := t.TempDir()
 	db := filepath.Join(dir, "jobs.sqlite")
 	t.Setenv("AGENTRY_BIGAGENT", "0")
@@ -82,7 +84,7 @@ func TestTeam(t *testing.T) {
 	if !b.jobs[0].Archived || b.jobs[0].Status != "Done" || b.jobs[0].ID != id {
 		t.Fatal("lost history")
 	}
-	call(t, b, Request{Action: "send", ID: id, Text: "check again"})
+	call(t, b, Request{Action: "send", ID: id, Text: "check again", Instructions: "Review the patch first."})
 	waitFor(t, b, "Working")
 	call(t, b, Request{Action: "send", ID: id, Text: "also check tests"})
 	waitFor(t, b, "Approval")
@@ -100,11 +102,16 @@ send(id=1,result={})
 assert read()["method"]=="initialized"
 req=read()
 assert req["method"]=="thread/start" and req["params"]["ephemeral"] is True
-assert req["params"]["dynamicTools"][0]["name"]=="agentry_delegate"
+tools=req["params"]["dynamicTools"]
+assert tools[0]["name"]=="agentry_delegate"
+for tool in tools[:2]:
+ assert tool["inputSchema"]["properties"]["model"]["enum"]==["opus","fable"]
+brief=req["params"]["developerInstructions"]
 send(id=2,result=dict(model="local test",thread={"id":"tid","ephemeral":True}))
 req=read()
 resume=req["method"]=="thread/inject_items"
 if resume:
+ assert brief.startswith("Review the patch first.")
  assert req["params"]["threadId"]=="tid"
  items=req["params"]["items"]
  history=[(i["role"],i["content"][0]["text"]) for i in items]
@@ -119,6 +126,7 @@ if resume:
  steer=read()
  assert steer["method"]=="turn/steer" and steer["params"]["expectedTurnId"]=="turn"
 else:
+ assert brief.startswith("You are Agent 0 in Agentry.")
  event("item/tool/call",tool="agentry_delegate",arguments=dict(task="Fix the bug"))
  result=read()["result"]
  assert result["success"] and result["contentItems"][0]["text"]=="Patch ready"

@@ -45,7 +45,7 @@ Set environment variables before starting the app. Restart the service for chang
 | `AGENTRY_DATA` | Short absolute path to an isolated profile |
 | `AGENTRY_IDLE_SECONDS` | Idle timeout in seconds, with 0 disabling idle detection |
 | `AGENTRY_CODEX`, `AGENTRY_CLAUDE` | Paths to the provider executables |
-| `AGENTRY_LEAD_MODEL`, `AGENTRY_WORKER_MODEL` | Model fallbacks when settings are blank |
+| `AGENTRY_LEAD_MODEL`, `AGENTRY_WORKER_MODEL` | Explicit model overrides for new jobs. A worker override takes precedence over Agent 0’s choice |
 
 ## Package a Mac preview locally
 

@@ -30,10 +30,14 @@ pub(super) fn populate(
     for j in jobs {
         let h = if j.active() { share } else { 0. };
         let private = full && s.privacy;
-        let mut panel = if h >= 145. {
+        let approval = !full
+            && j.status == "Approval"
+            && !j.prompt.is_empty()
+            && !j.question.trim().is_empty();
+        let mut panel = if !approval && h >= 145. {
             live(s, j, t, cx, clock, [width, h], private)
         } else {
-            compact(s, j, t, clock, private).min_h(h)
+            compact(s, j, t, clock, private, approval).min_h(if approval { 0. } else { h })
         };
         let id = j.id.clone();
         panel = panel.key(format!("job-{id}")).w_full();
@@ -48,7 +52,33 @@ pub(super) fn populate(
                     tx.focus("draft", false)
                 });
         }
-        list = list.child(panel).child(rule(t.line));
+        list = list.child(panel);
+        if approval {
+            // Keep the decision targets separate from the row that opens the job.
+            list = list.child(
+                col()
+                    .w_full()
+                    .px(15.)
+                    .pb(14.)
+                    .gap(10.)
+                    .child(
+                        col()
+                            .w_full()
+                            .px(12.)
+                            .py(10.)
+                            .radius(9.)
+                            .fill(t.chip)
+                            .child(
+                                label(&j.question, 14., 450., t.ink)
+                                    .w_full()
+                                    .wrap_anywhere()
+                                    .key(format!("question-{}", j.id)),
+                            ),
+                    )
+                    .child(super::decisions(j, t, true)),
+            );
+        }
+        list = list.child(rule(t.line));
     }
     list
 }
@@ -225,7 +255,14 @@ fn live(
     }
 }
 
-fn compact(s: &State, j: &Job, t: Theme, clock: Option<&Cx<State>>, private: bool) -> El {
+fn compact(
+    s: &State,
+    j: &Job,
+    t: Theme,
+    clock: Option<&Cx<State>>,
+    private: bool,
+    inline: bool,
+) -> El {
     let look = s.bots.get(&j.project);
     let mut inner = col()
         .gap(3.)
@@ -245,13 +282,15 @@ fn compact(s: &State, j: &Job, t: Theme, clock: Option<&Cx<State>>, private: boo
             label(if private { "Agent 0" } else { &j.title }, 16., 610., t.ink)
                 .w_full()
                 .truncate(),
-        )
-        .child(
+        );
+    if !inline {
+        inner = inner.child(
             label(preview(j, private, false), 13., 440., t.muted)
                 .truncate()
                 .w_full(),
         );
-    if j.active() && !private {
+    }
+    if j.active() && !private && !inline {
         for (i, w) in j
             .workers
             .iter()
@@ -277,7 +316,7 @@ fn compact(s: &State, j: &Job, t: Theme, clock: Option<&Cx<State>>, private: boo
     row()
         .center_y()
         .px(15.)
-        .py(17.)
+        .py(if inline { 12. } else { 17. })
         .gap(12.)
         .child(s.motions.face(clock, Some(j), false, look))
         .child(inner)

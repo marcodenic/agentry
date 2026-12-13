@@ -12,12 +12,24 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::mpsc::Sender};
 use ui::view;
 
+const DEFAULT_PROMPT: &str = include_str!("../engine/AGENTRY.md");
+
+fn prompt_editor(text: &str) -> TextEdit {
+    let mut editor = TextEdit::new(if text.trim().is_empty() {
+        DEFAULT_PROMPT.trim()
+    } else {
+        text
+    })
+    .with_return_inserts_newline(true);
+    editor.set_caret(0);
+    editor
+}
+
 #[derive(Default)]
 struct State {
     icon: bool,
     settings: bool,
-    lead: TextEdit,
-    worker: TextEdit,
+    instructions: TextEdit,
     relay: bool,
     privacy: bool,
     desktop: Presence,
@@ -44,38 +56,40 @@ struct State {
 }
 impl State {
     fn init() -> Self {
+        let prefs = std::fs::read(client::directory().join("preferences.json"))
+            .ok()
+            .and_then(|buf| serde_json::from_slice::<Value>(&buf).ok())
+            .unwrap_or_default();
+        Self::from_preferences(&prefs)
+    }
+    fn from_preferences(p: &Value) -> Self {
         let mut s = Self {
-            idle: true,
-            privacy: false,
+            instructions: prompt_editor(p["instructions"].as_str().unwrap_or_default()),
+            project: p["project"].as_str().unwrap_or_default().to_owned(),
+            idle: p["idle"].as_bool().unwrap_or(true),
+            relay: p["relay"].as_bool().unwrap_or(false),
+            privacy: p["privacy"].as_bool().unwrap_or(false),
             ..Self::default()
         };
-        if let Ok(buf) = std::fs::read(client::directory().join("preferences.json"))
-            && let Ok(p) = serde_json::from_slice::<Value>(&buf)
-        {
-            s.bots.custom = serde_json::from_value(p["bots"].clone()).unwrap_or_default();
-            s.project = p["project"].as_str().unwrap_or_default().to_owned();
-            s.lead = TextEdit::new(p["lead"].as_str().unwrap_or_default());
-            s.worker = TextEdit::new(p["worker"].as_str().unwrap_or_default());
-            s.idle = p["idle"].as_bool().unwrap_or(true);
-            s.relay = p["relay"].as_bool().unwrap_or(false);
-            s.privacy = p["privacy"].as_bool().unwrap_or(false);
-        }
+        s.bots.custom = serde_json::from_value(p["bots"].clone()).unwrap_or_default();
         s
     }
-    fn save(&mut self) {
-        let dir = client::directory();
-        let p = json!({
-            "lead": self.lead.text.trim(),
-            "worker": self.worker.text.trim(),
+    fn preferences(&self) -> Value {
+        let custom = self.instructions.text.trim();
+        json!({
+            "instructions": (!custom.is_empty() && custom!=DEFAULT_PROMPT.trim()).then_some(&self.instructions.text),
             "idle": self.idle,
             "project": self.project,
             "relay": self.relay,
             "privacy": self.privacy,
             "bots": self.bots.custom,
-        });
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(dir.join("preferences.json"), p.to_string()))
-        {
+        })
+    }
+    fn save(&mut self) {
+        let dir = client::directory();
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| {
+            std::fs::write(dir.join("preferences.json"), self.preferences().to_string())
+        }) {
             self.issue = e.to_string()
         }
     }
@@ -106,6 +120,9 @@ impl State {
     fn back(&mut self) {
         if self.settings {
             self.settings = false;
+            if self.instructions.text.trim().is_empty() {
+                self.instructions = prompt_editor("");
+            }
             self.save();
             return;
         }
@@ -192,18 +209,19 @@ impl State {
     }
     fn send(&mut self, action: &str) {
         let mut request = json!({"Action": action, "ID": self.selected});
-        if matches!(action, "allow" | "deny" | "answer") {
+        if action == "answer" {
             request["PromptID"] = json!(self.current().map(|j| j.prompt.as_str()).unwrap_or(""));
         }
         if matches!(action, "new" | "send" | "answer") {
             request["Text"] = json!(self.editor.text);
             request["Image"] = json!(self.image);
         }
-        if matches!(action, "new" | "send" | "retry") {
-            request["Lead"] = json!(self.lead.text.trim());
+        if matches!(action, "new" | "send" | "retry")
+            && !(action == "send" && self.current().is_some_and(Job::active))
+        {
+            request["Instructions"] = json!(self.instructions.text.trim());
         }
         if action == "new" {
-            request["WorkerModel"] = json!(self.worker.text.trim());
             request["Relay"] = json!(self.relay);
             request["Project"] = json!(self.project);
         }
@@ -392,6 +410,18 @@ fn main() {
         scenes: &[
             ("icon", |s| s.icon = true),
             ("board", fixture),
+            ("approval", |s| {
+                fixture(s);
+                s.jobs.truncate(1);
+                s.project = "/Projects/test".into();
+                let j = &mut s.jobs[0];
+                j.project = s.project.clone();
+                j.title = "Check the video export".into();
+                j.status = "Approval".into();
+                j.prompt = "preview".into();
+                j.question = "swift test --filter VideoExportTests\nAllow the test runner to write to the local build cache?".into();
+                j.update = j.question.clone();
+            }),
             ("solo", |s| {
                 fixture(s);
                 s.jobs.truncate(1);
@@ -930,5 +960,145 @@ mod tests {
         assert_eq!(rt.state.editor.text, "try again");
         assert_eq!(rt.state.image, "old.png");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn prompt_editor_accepts_newlines_resets_and_travels_separately_from_the_draft() {
+        let mut s = State::from_preferences(&json!({"lead":"old","worker":"old","privacy":true}));
+        fixture(&mut s);
+        s.editor = TextEdit::new("Fix pinning");
+        let (send, rx) = std::sync::mpsc::channel();
+        s.sender = Some(send);
+        let mut rt = render_panel(s);
+        press(&mut rt, "settings");
+        assert!(rt.find("lead").is_none() && rt.find("worker").is_none());
+        assert_eq!(rt.state.instructions.text, DEFAULT_PROMPT.trim());
+        press(&mut rt, "instructions");
+        rt.key(KeyEvent::from(Key::Command('a')));
+        rt.paste("First line");
+        rt.key(KeyEvent::from(Key::Enter));
+        rt.paste("Second line");
+        rt.frame(0.05);
+        let custom = "First line\nSecond line";
+        assert_eq!(rt.state.instructions.text, custom);
+        assert_eq!(
+            State::from_preferences(&rt.state.preferences())
+                .instructions
+                .text,
+            custom
+        );
+        assert!(rx.try_recv().is_err());
+        for action in ["new", "send", "retry"] {
+            rt.state.send(action);
+            let request = rx.try_recv().unwrap();
+            assert_eq!(request["Instructions"], custom);
+            assert!(request.get("Lead").is_none() && request.get("WorkerModel").is_none());
+            rt.state.pending = None;
+        }
+        press(&mut rt, "reset-prompt");
+        assert_eq!(rt.state.instructions.text, DEFAULT_PROMPT.trim());
+        assert!(rt.state.preferences()["instructions"].is_null());
+        assert_eq!(rt.state.editor.text, "Fix pinning");
+    }
+
+    #[test]
+    fn approval_on_board_is_bound_to_one_request_and_keeps_the_board_draft() {
+        for action in ["allow", "deny"] {
+            let mut s = State::default();
+            fixture(&mut s);
+            s.jobs.truncate(2);
+            for job in &mut s.jobs {
+                job.status = "Approval".into();
+                job.prompt = format!("pending{}", job.id);
+                job.question =
+                    "Run checks?\nThis explanation should wrap even in a very narrow panel.".into();
+            }
+            let (send, rx) = std::sync::mpsc::channel();
+            s.sender = Some(send);
+            s.editor = TextEdit::new("Keep me");
+            s.image = "private.png".into();
+            let mut rt = render_panel(s);
+            rt.set_viewport((555., 1070.), 2.);
+            rt.frame(0.05);
+            let key = format!("{action}-1-pending1");
+            assert!(rt.find("question-1").is_some());
+            press(&mut rt, &key);
+            let got = rx.try_recv().unwrap();
+            assert_eq!(got, json!({"ID":"1","PromptID":"pending1","Action":action}));
+            press(&mut rt, &key);
+            assert!(rx.try_recv().is_err());
+            reply(
+                &mut rt,
+                Some(&got),
+                json!({"Selected":"1","Jobs":[{"ID":"1","Status":"Working"}]}),
+            );
+            assert!(rt.state.selected.is_empty());
+            assert_eq!(rt.state.editor.text, "Keep me");
+            assert_eq!(rt.state.image, "private.png");
+            assert!(rt.find(&key).is_none());
+        }
+    }
+
+    #[test]
+    fn fullscreen_has_no_approval_controls_or_private_request() {
+        let mut s = State::default();
+        fixture(&mut s);
+        s.jobs.truncate(1);
+        s.jobs[0].status = "Approval".into();
+        s.jobs[0].prompt = "once".into();
+        s.jobs[0].question = "Private command".into();
+        s.jobs[0].update = "Private command".into();
+        s.privacy = true;
+        let mut rt = render_panel(s);
+        assert!(rt.find("allow-0-once").is_some());
+        press(&mut rt, "full");
+        assert!(rt.find("allow-0-once").is_none());
+        assert!(rt.find("deny-0-once").is_none());
+        assert!(
+            rt.elements()
+                .into_iter()
+                .filter_map(|e| e.text)
+                .all(|t| !t.contains("Private command"))
+        );
+    }
+
+    #[test]
+    fn composer_and_toolbar_are_centered_across_window_sizes() {
+        let mut rt = panel();
+        rt.state.project = "/Projects/test".into();
+        for size in [(360., 420.), (470., 565.), (555., 1070.)] {
+            rt.set_viewport(size, 2.);
+            rt.frame(0.05);
+            let rect = |k: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|el| el.key.as_deref() == Some(k))
+                    .unwrap()
+                    .rect
+            };
+            let center = |k: &str| {
+                let [_, y, _, h] = rect(k);
+                y + h * 0.5
+            };
+            for key in [
+                "projects",
+                "project-name",
+                "chevron",
+                "image",
+                "plus",
+                "send",
+            ] {
+                assert!(
+                    (center(key) - center("send")).abs() < 0.6,
+                    "{key} {:?}",
+                    rect(key)
+                );
+            }
+            for key in ["settings", "pin", "history", "mini", "full"] {
+                let [x, _, w, h] = rect(key);
+                assert!(w == 32. && h == 32. && x + w <= size.0);
+                assert!((center(key) - center("header-face")).abs() < 0.6);
+            }
+        }
     }
 }
