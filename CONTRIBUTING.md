@@ -46,3 +46,16 @@ Set environment variables before starting the app. Restart the service for chang
 | `AGENTRY_IDLE_SECONDS` | Idle timeout in seconds, with 0 disabling idle detection |
 | `AGENTRY_CODEX`, `AGENTRY_CLAUDE` | Paths to the provider executables |
 | `AGENTRY_LEAD_MODEL`, `AGENTRY_WORKER_MODEL` | Model fallbacks when settings are blank |
+
+## Package a Mac preview locally
+
+Run the tests above, then run `./scripts/package-macos.sh` on Apple Silicon. It builds the release app, checks both executables, and creates `dist/Agentry-mac-arm64.dmg` and `dist/SHA256SUMS`. It uploads nothing. GitHub Actions runs only on manual request.
+
+Before publishing, check the files locally.
+
+```sh
+(cd dist && shasum -a 256 -c SHA256SUMS)
+open dist/Agentry-mac-arm64.dmg
+```
+
+Verify the mounted app, copy it to a test location, and check launch and the menu bar. Eject the image afterwards. Upload the DMG and checksum together as a GitHub prerelease using a new tag such as `mac-v0.1.0-alpha.2`. Update the README links to that specific release. The repository also has older CLI tags, and GitHub’s latest stable release may point to one of them.
