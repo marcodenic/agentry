@@ -1,4 +1,4 @@
-module github.com/marcodenic/agentry/desktop/engine
+module github.com/marcodenic/agentry/engine
 
 go 1.25.0
 

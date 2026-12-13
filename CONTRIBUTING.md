@@ -1,135 +1,48 @@
-# Contributing to Agentry
+# Developing Agentry
 
-Thank you for your interest in contributing to Agentry! This document provides guidelines for contributors.
+Start with the [Mac prerequisites](README.md#build-from-source). The Rust panel lives in `src/`. The Go service in `engine/` owns the job queue, provider processes, and SQLite history. The two communicate over a private Unix socket.
 
-## Development Setup
+## Test locally
 
-### Prerequisites
-
-- Go 1.21 or higher
-- Git
-
-### Getting Started
-
-1. Fork the repository
-2. Clone your fork:
-
-   ```bash
-   git clone https://github.com/yourusername/agentry.git
-   cd agentry
-   ```
-
-3. Install dependencies:
-
-   ```bash
-   go mod download
-   ```
-
-4. Install the development version:
-
-   ```bash
-   go install ./cmd/agentry
-   ```
-
-5. Verify the installation:
-   ```bash
-   agentry version
-   ```
-
-### Building and Testing
-
-#### Running Tests
-
-```bash
-# Run all tests
-go test ./...
-
-# Run tests with coverage
-go test -cover ./...
-
-# Run specific test files
-go test ./tests/
+```sh
+./bootstrap.sh
+cargo test --locked
+(
+  cd engine
+  go vet ./...
+  TMPDIR=/tmp go test -race ./...
+)
+PROFILE=debug ./build-macos.sh
 ```
 
-#### Building Components
+Rune tests exercise the panel controls. Service tests run Python 3 fixtures and need a short temporary path for Unix sockets. Neither suite needs a model account. Run `./build-macos.sh` for a release build. Both builds ad hoc sign the bundle and verify its signature.
 
-```bash
-# Build all components
-make build
+To test the menu bar, show and hide behaviour, and fullscreen transitions on your Mac, run the following from the repository root. The probe quits after the sequence.
 
-# Build specific components
-go build ./cmd/agentry
-go build ./cmd/agent-hub
-go build ./cmd/agent-node
+```sh
+AGENTRY_DATA="$(mktemp -d /tmp/agentry.XXXXXX)" AGENTRY_DESKTOP_TEST=1 dist/Agentry.app/Contents/MacOS/Agentry
 ```
 
-⚠️ **Important**: Do not run `go build` in the repository root directory as this creates build artifacts that should not be committed. Use `go install` for installing binaries or `go build ./cmd/...` for building specific components.
+## Refresh the screenshots and tour
 
-### Code Style
+Run `./scripts/capture-media.sh` on a Mac with Metal and ffmpeg. It builds the debug panel and renders the sample projects into `docs/media/` with an isolated profile. The tour replays `scripts/tour.json`. It opens a job, drafts a follow-up, changes another project’s bot, then returns to the draft. Check the recording after changing control names or layout.
 
-- Follow standard Go formatting with `gofmt`
-- Run `go vet` to check for common issues
-- Use meaningful variable and function names
-- Add comments for exported functions and types
+To capture one scene after a debug build, run
 
-### Submitting Changes
-
-1. Create a feature branch from `main`
-2. Make your changes
-3. Add tests for new functionality
-4. Ensure all tests pass
-5. Commit with a clear message
-6. Push to your fork
-7. Create a pull request
-
-### Git Workflow
-
-- Keep commits atomic and focused
-- Write clear commit messages
-- Rebase feature branches before submitting PRs
-- Use `git status` to verify you're not committing build artifacts
-
-### Common Issues
-
-#### Build Artifacts in Git
-
-If you accidentally run `go build` in the root and have `agentry` or `agentry.exe` files:
-
-```bash
-# Remove the artifacts
-rm -f agentry agentry.exe
-
-# They should already be in .gitignore, but verify:
-git status
+```sh
+target/debug/agentry-desktop --list-scenes
+AGENTRY_DATA="$(mktemp -d /tmp/agentry.XXXXXX)" target/debug/agentry-desktop --scene board --scale 2 --snap /tmp/board.png
 ```
 
-#### Testing New Tools
+Use `sh render-icon.sh` to regenerate the bundled icon.
 
-When adding new built-in tools:
+## Local overrides
 
-1. Register the tool in an `init()` (see existing builtins files)
-2. Add comprehensive tests in `tests/`
-3. Update documentation in `docs/api.md` and `docs/usage.md`
-4. Add examples to configuration files if appropriate
+Set environment variables before starting the app. Restart the service for changes to take effect. Wait for active work to finish first.
 
-### Documentation
-
-- Update relevant documentation for any user-facing changes
-- Add examples for new features
-- Keep README.md and docs/ in sync
-
-### Submitting Plugins to the Registry
-
-The plugin registry lives in `docs/registry/plugins.json`. To add your plugin:
-
-1. Append a new JSON object with your plugin's `name`, `description`, `url` and
-   a `signature` field.
-2. The signature is an Ed25519 signature of the string `name|url|sha256` where
-   `sha256` is the checksum of your plugin release archive. Encode the signature
-   as hex.
-3. Open a pull request with the updated file. The GitHub Pages site will
-   automatically update on merge.
-
-## Questions?
-
-If you have questions about contributing, please open an issue or start a discussion on GitHub.
+| Variable | Purpose |
+| --- | --- |
+| `AGENTRY_DATA` | Short absolute path to an isolated profile |
+| `AGENTRY_IDLE_SECONDS` | Idle timeout in seconds, with 0 disabling idle detection |
+| `AGENTRY_CODEX`, `AGENTRY_CLAUDE` | Paths to the provider executables |
+| `AGENTRY_LEAD_MODEL`, `AGENTRY_WORKER_MODEL` | Model fallbacks when settings are blank |

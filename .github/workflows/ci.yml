@@ -1,71 +1,36 @@
-name: CI
+name: Agentry for Mac
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
-    branches: [main]
+    branches: [main, next]
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Ensure LICENSE exists
-        shell: bash
-        run: test -f LICENSE
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Check gofmt (Unix-like only)
-        if: matrix.os != 'windows-latest'
-        shell: bash
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Check the service
+        working-directory: engine
         run: |
-          diff=$(gofmt -l $(git ls-files '*.go'))
-          if [ -n "$diff" ]; then echo "gofmt needed:" && echo "$diff" && exit 1; fi
-
-      - name: Check gofmt (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: powershell
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          TMPDIR=/tmp go test -race ./...
+      - name: Set up Rust and Rune
         run: |
-          $goFiles = git ls-files '*.go'
-          $diff = gofmt -l $goFiles
-          if ($diff) {
-            Write-Host "gofmt needed:"
-            Write-Host $diff
-            exit 1
-          }
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Install and run golangci-lint
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        timeout-minutes: 8
-        continue-on-error: true
-        run: |
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-          $(go env GOPATH)/bin/golangci-lint run --timeout=3m
-
-      - name: Run Go tests
-        shell: bash
-        timeout-minutes: 10
-        run: go test ./...
-
-      - name: Smoke test CLI version
-        shell: bash
-        timeout-minutes: 2
-        run: go run ./cmd/agentry --version
+          rustup update stable --no-self-update
+          rustup default stable
+          ./bootstrap.sh
+      - name: Test the panel
+        run: cargo test --locked
+      - name: Build and verify the app bundle
+        run: ./build-macos.sh
