@@ -1,77 +1,45 @@
+# Agentry for Mac
+
+Keep an eye on coding jobs across projects from a floating panel. Press **⌘⇧Space** to see who needs an answer, what’s running, and which changes are ready to review.
+
+<p align="center">
+  <a href="docs/media/tour.mp4"><img src="docs/media/board.png" width="470" alt="Agentry showing one project waiting for an answer, another testing, a third delegating to two workers, and a fourth project ready for review"></a>
+</p>
+
+<p align="center">
+  <a href="docs/media/tour.mp4">Watch the 19-second tour (MP4)</a> ·
+  <a href="docs/media/ambient.png">Fullscreen view</a> ·
+  <a href="docs/media/bot-editor.png">Project bots</a>
+</p>
+
+Codex leads each job as **Agent 0**. It can bring in Claude Code workers to investigate a question or edit files. Open a job to read the live reply, give more direction, answer a question, or stop the team. Each project has its own animated ASCII bot so you can recognise it at a glance.
+
+## Build from source
+
+You’ll need an Apple Silicon Mac, Xcode Command Line Tools, Go 1.25 or newer, and stable Rust with Cargo. Install and sign in to Codex and Claude Code with their own CLIs.
+
+From the repository root, run
+
+```sh
+./build-macos.sh
+open dist/Agentry.app
 ```
-                                 
-                                 
-    ████▒               ▒████    
-      ▒▓███▓▒       ▒▓███▓▒      
-        ▒█▒████▓▒▓████▓█▒        
-        ▒█   ▓█████▓▒  █▒        
-        ▒█▓███▓▓█▓▓███▓█▒        
-     ▒▓███▓▒   ▒▓▒   ▒▓███▓▒     
-   ▒███▓▓█     ▒▓▒     █▓▓▓██▒   
-        ▒█     ▒▓▒     █▒        
-        ▒█     ▒▓▒     █▒        
-        ▒█     ▒▓▒     █▒        
-        ▒█     ▒▓▒     █▒        
-        ▒█     ▒▓▒     █▒        
-        ▒█     ▒▓▒     █▒        
-               ▒▓▒               
-                                 
-                         v0.2.0  
-   █▀█ █▀▀ █▀▀ █▀█ ▀█▀ █▀▄ █ █   
-   █▀█ █ █ █▀▀ █ █  █  █▀▄  █    
-   ▀ ▀ ▀▀▀ ▀▀▀ ▀ ▀  ▀  ▀ ▀  ▀    
- AGENT  ORCHESTRATION  FRAMEWORK 
-```
 
-![Demo](agentry.gif)
+The first build downloads Rune and the locked Rust and Go dependencies. The app is signed locally for development and has not been notarized.
 
-Overview
-- Minimal core in Go with fast startup and no heavy deps
-- Built-in TUI for day-to-day coding and debugging
-- Pluggable tools via simple manifests; safe permission gating
-- Team/delegation helpers to spawn and coordinate sub-agents
-- Structured tracing and live token/cost accounting
+## Try a job
 
-Install
-- Prereq: Go 1.23+
-- Install CLI: `go install github.com/marcodenic/agentry/cmd/agentry@latest`
+1. Drop a trusted project folder onto the board or click **Choose a project folder…**.
+2. Give Agent 0 a specific task. For example, “Trace how this project saves window size. Show me where it resets and suggest a test. Leave the files unchanged.”
+3. Press **Enter**. Return to the board while the job runs. Select another folder to start a separate job.
+4. Open **Needs you** to answer a question or **Approval** to review a request. When a job reaches **Review**, inspect the diff and test results before choosing **Mark done**. A result can arrive even if checks failed.
 
-Quick Start
-- TUI (default): `./agentry`
-- Direct prompt: `./agentry "summarize the README"`
-- Show version: `agentry --version`
+Agentry runs up to four jobs at once and limits overlapping checkouts to one active job. Stopping a job can leave edits on disk. Claude implementation workers can edit files automatically.
 
-Configuration
-- Project config: `.agentry.yaml` (an example lives in `examples/.agentry.yaml`)
-- Env vars: copy `.env.example` to `.env.local` and set keys (e.g., `OPENAI_API_KEY`)
-- Flags you may care about:
-  - `--config PATH`: select config file
-  - `--debug`: verbose diagnostics
-  - `--allow-tools a,b` / `--deny-tools a,b` / `--disable-tools`
-  - `--resume-id` / `--save-id` / `--checkpoint-id` for session state
+## Where the work goes
 
-Usage Notes
-- TUI launches when no command is provided: just run `agentry`
-- You can also pass a direct prompt without a subcommand
-- The TUI supports spawning additional agents and shows live token/cost usage
+Agentry stores job history in plaintext under `~/Library/Application Support/Agentry/`. Tasks and relevant project context go to the providers through your signed-in tools. Archiving keeps the job on disk. Automatic fullscreen can show job details when you step away. You can hide them or disable it in **Settings** (⌘,).
 
-Built-in Tools
-- Tools are enabled by listing them in your `.agentry.yaml` and permissions
-- Common tools include: `echo`, `ping`, `view`, `write`, `edit`, `patch`, `grep`, `ls`, `agent`, `mcp`
-- Permissions allow you to strictly gate what the agent can use
+[Using Agentry](docs/guide.md) · [Development](CONTRIBUTING.md) · [MIT license](LICENSE)
 
-Tracing & Costs
-- Every run can emit structured trace events
-- Summaries include input/output tokens and estimated cost per run
-
-Development
-- Build: `make build` (outputs `./agentry`)
-- Tests: `go test ./...` or `./scripts/test.sh`
-- Formatting: CI enforces `gofmt -l` cleanliness
-
-Versioning & Releases
-- The internal version constant lives in `internal/version.go`
-- Release workflow publishes binaries on tag push like `v0.1.1`
-
-License
-- MIT, see `LICENSE`
+Looking for the original terminal app? See the [last CLI source and instructions](https://github.com/marcodenic/agentry/tree/37a220d4cdb15db5c2dddf659947eddc8bde52bc).

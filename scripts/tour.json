@@ -1,0 +1,14 @@
+[
+  {"t": 1.8, "type": "tap", "key": "job-2"},
+  {"t": 3.1, "focus_key": "draft"},
+  {"t": 3.3, "type": "type", "text": "Check what happens if a worker stops early.", "every": 0.049},
+  {"t": 6.7, "type": "tap", "key": "back"},
+  {"t": 7.8, "type": "tap", "key": "projects"},
+  {"t": 9.2, "type": "tap", "key": "edit-bot-3"},
+  {"t": 10.5, "type": "tap", "key": "shape-Cloud"},
+  {"t": 11.3, "type": "tap", "key": "colour-Yellow"},
+  {"t": 12.6, "type": "tap", "key": "save-bot"},
+  {"t": 13.6, "type": "tap", "key": "project-3"},
+  {"t": 15.2, "type": "tap", "key": "job-2"},
+  {"t": 17.2, "type": "tap", "key": "back"}
+]
