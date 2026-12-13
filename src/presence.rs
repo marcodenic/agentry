@@ -159,7 +159,7 @@ impl Presence {
 
 pub fn probe(h: AppHandle<State>) {
     std::thread::spawn(move || {
-        for n in 0..=6 {
+        for n in 0..=8 {
             std::thread::sleep(Duration::from_millis(1100));
             eprintln!(
                 "step={n} visible={} shortcutErrors={:?} idle={:?}",
@@ -168,6 +168,9 @@ pub fn probe(h: AppHandle<State>) {
                 rune::system_idle_time()
             );
             h.update(move |s, tx| {
+                if n == 6 || n == 7 {
+                    s.toggle_dock();
+                }
                 let d = &mut s.desktop;
                 eprintln!(
                     "window={:?}, wake={}",
@@ -179,7 +182,7 @@ pub fn probe(h: AppHandle<State>) {
                     2 => d.tick(true, 10., 5., tx),
                     4 => d.tick(true, 0., 5., tx),
                     5 => d.tick(false, 0., 5., tx),
-                    6 => tx.quit(),
+                    8 => tx.quit(),
                     _ => {}
                 }
             });

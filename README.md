@@ -2,7 +2,7 @@
 
 Keep an eye on coding jobs across projects from a floating panel. Press **⌘⇧Space** to see who needs an answer, what’s running, and which changes are ready to review.
 
-**[Download Agentry for Mac ↓](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.2/Agentry-mac-arm64.dmg)** · Apple Silicon · Free alpha · [First-launch help](#if-macos-blocks-the-first-launch)
+**[Download Agentry for Mac ↓](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/Agentry-mac-arm64.dmg)** · Apple Silicon · Free alpha · [First-launch help](#if-macos-blocks-the-first-launch)
 
 <p align="center">
   <a href="docs/media/tour.mp4"><img src="docs/media/board.png" width="470" alt="Agentry showing one project waiting for an answer, another testing, a third delegating to two workers, and a fourth project ready for review"></a>
@@ -18,9 +18,9 @@ Codex leads each job as **Agent 0**. It can bring in Claude Code workers to inve
 
 ## Install the Mac preview
 
-1. Download [Agentry-mac-arm64.dmg](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.2/Agentry-mac-arm64.dmg) on an Apple Silicon Mac. No compiler or developer tools are needed to install Agentry.
+1. Download [Agentry-mac-arm64.dmg](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/Agentry-mac-arm64.dmg) on an Apple Silicon Mac. No compiler or developer tools are needed to install Agentry.
 2. Open the DMG, drag **Agentry** into **Applications**, then eject the disk image.
-3. Open **Agentry** from Applications. Agentry runs in the menu bar and has no Dock icon. Press **⌘⇧Space** or choose **Show Agentry** from the menu bar icon to reopen the panel.
+3. Open **Agentry** from Applications. Click the purple bot in the Dock, press **⌘⇧Space**, or choose **Show Agentry** from the menu bar to reopen the panel. For menu bar only, turn off **Settings → Show in Dock** and return to the board to save.
 
 Agentry uses your existing tools. Install and sign in to **Codex** for Agent 0 and **Claude Code** for delegated work. These tools and their accounts are separate from the app.
 
@@ -28,7 +28,7 @@ Agentry uses your existing tools. Install and sign in to **Codex** for Agent 0 a
 
 This free preview is locally signed. It has no Apple Developer ID signature or Apple notarisation, so macOS may say it can’t verify the developer.
 
-**Check the download first.** Use only the [official preview](https://github.com/marcodenic/agentry/releases/tag/mac-v0.1.0-alpha.2). In Terminal, run this command and compare the result with [SHA256SUMS](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.2/SHA256SUMS) from the same release.
+**Check the download first.** Use only the [official preview](https://github.com/marcodenic/agentry/releases/tag/mac-v0.1.0-alpha.3). In Terminal, run this command and compare the result with [SHA256SUMS](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/SHA256SUMS) from the same release.
 
 ```sh
 shasum -a 256 "$HOME/Downloads/Agentry-mac-arm64.dmg"

@@ -2,7 +2,9 @@
 
 ## The board
 
-Show or hide Agentry with **⌘⇧Space**. Drag the header to move the panel. It starts unpinned. Click the pushpin to keep it above other windows for this session. A filled pin means it’s on. The face beside Agentry blinks when idle and changes expression as jobs run, reply or wait for you. Reduce Motion keeps it still. You can also collapse it to a strip or expand it to fill the display.
+Show or hide Agentry with **⌘⇧Space**. Click the purple bot in the Dock to reopen the panel. **Settings → Show in Dock** is on by default. Switching it off hides Agentry from both the Dock and ⌘Tab. The menu bar icon and shortcut still work. Return to the board to save your choice.
+
+Drag the header to move the panel. It starts unpinned. Click the pushpin to keep it above other windows for this session. A filled pin means it’s on. The face beside Agentry blinks when idle and changes expression as jobs run, reply or wait for you. Reduce Motion keeps it still. You can also collapse it to a strip or expand it to fill the display.
 
 The folder in the composer sets the destination for the next job. The board still shows jobs across projects. Active jobs share the space above the composer. Expanded jobs show elapsed time and the latest update. Finished jobs appear below them. Drop a folder on the panel or open the folder menu to add one. Only use folders you trust.
 

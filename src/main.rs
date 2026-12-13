@@ -32,6 +32,7 @@ struct State {
     instructions: TextEdit,
     relay: bool,
     privacy: bool,
+    show_in_dock: bool,
     desktop: Presence,
     sender: Option<Sender<Value>>,
     cache: Option<ImageCache>,
@@ -66,6 +67,7 @@ impl State {
         let mut s = Self {
             instructions: prompt_editor(p["instructions"].as_str().unwrap_or_default()),
             project: p["project"].as_str().unwrap_or_default().to_owned(),
+            show_in_dock: p["show_in_dock"].as_bool().unwrap_or(true),
             idle: p["idle"].as_bool().unwrap_or(true),
             relay: p["relay"].as_bool().unwrap_or(false),
             privacy: p["privacy"].as_bool().unwrap_or(false),
@@ -78,12 +80,19 @@ impl State {
         let custom = self.instructions.text.trim();
         json!({
             "instructions": (!custom.is_empty() && custom!=DEFAULT_PROMPT.trim()).then_some(&self.instructions.text),
+            "show_in_dock": self.show_in_dock,
             "idle": self.idle,
             "project": self.project,
             "relay": self.relay,
             "privacy": self.privacy,
             "bots": self.bots.custom,
         })
+    }
+    fn toggle_dock(&mut self) {
+        self.show_in_dock = !self.show_in_dock;
+        if let Some(app) = &self.desktop.app {
+            app.set_dock_icon(self.show_in_dock);
+        }
     }
     fn save(&mut self) {
         let dir = client::directory();
@@ -473,6 +482,7 @@ fn main() {
             .macos(|m| m.shadow(true)),
     )
     .keep_running()
+    // Start as an accessory so a hidden Dock icon never flashes at launch.
     .accessory()
     .global_shortcut("cmd+shift+space", |s, tx| {
         if s.compact {
@@ -496,6 +506,7 @@ fn main() {
         let w = w.clone();
         let a = hw.clone();
         hw.update(move |s, _| {
+            a.set_dock_icon(s.show_in_dock);
             s.desktop.window = Some(w);
             s.desktop.app = Some(a)
         });
@@ -569,6 +580,20 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.05);
     }
+    #[test]
+    fn dock_defaults_on_and_remembers_both_choices() {
+        let s = State::from_preferences(&json!({"privacy":true}));
+        assert!(s.show_in_dock);
+        let mut rt = render_panel(s);
+        press(&mut rt, "settings");
+        for expected in [false, true] {
+            press(&mut rt, "dock");
+            let saved = State::from_preferences(&rt.state.preferences());
+            assert_eq!(saved.show_in_dock, expected);
+            assert!(saved.privacy);
+        }
+    }
+
     #[test]
     fn pin_is_opt_in_and_independent_of_fullscreen() {
         let mut rt = panel();

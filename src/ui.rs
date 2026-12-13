@@ -455,13 +455,16 @@ fn decisions(j: &Job, t: Theme, inline: bool) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.icon {
-        return col()
-            .w_full()
-            .h_full()
-            .radius(56.)
-            .center()
-            .fill(c(0x211d31))
-            .child(s.motions.face(None, None, true, Look::default()));
+        return col().w_full().h_full().center().child(
+            col()
+                .size(206., 206.)
+                .radius(46.)
+                .gradient(c(0xf9f9fb), c(0xd2d2d9))
+                .border(1.8, c(0xffffff).alpha(0.78))
+                .shadow(3., 5., c(0x171125).alpha(0.22))
+                .center()
+                .child(super::bot::dock_icon()),
+        );
     }
     let full = s.desktop.full();
     // Freeze each activity at a readable pose in previews and with Reduce Motion.
@@ -712,7 +715,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     })
 }
 fn settings(s: &State, t: Theme, height: f32) -> El {
-    let prompt_height = (height - 371.).clamp(132., 500.);
+    let prompt_height = (height - 412.).clamp(132., 500.);
     let title = row()
         .w_full()
         .center_y()
@@ -759,6 +762,7 @@ fn settings(s: &State, t: Theme, height: f32) -> El {
         .child(label(note, 13., 420., t.muted).wrap().w_full())
         .child(rule(t.line));
     for (key, title, value) in [
+        ("dock", "Show in Dock", s.show_in_dock),
         ("auto", "Fullscreen when idle", s.idle),
         ("privacy", "Hide details in fullscreen", s.privacy),
         ("relay", "Send new jobs to BIGAGENT", s.relay),
@@ -775,6 +779,7 @@ fn settings(s: &State, t: Theme, height: f32) -> El {
                         key,
                         if value { "On" } else { "Off" },
                         move |s, _| match key {
+                            "dock" => s.toggle_dock(),
                             "auto" => s.idle = !s.idle,
                             "privacy" => s.privacy = !s.privacy,
                             _ => s.relay = !s.relay,

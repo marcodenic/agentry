@@ -191,6 +191,23 @@ impl Motions {
     }
 }
 
+/// Match the original icon's upward glance using the board's ASCII face.
+pub(crate) fn dock_icon() -> El {
+    let mut canvas = Canvas::for_icon();
+    canvas.head(
+        Head {
+            gaze: (0.44, -0.22),
+            tilt: -0.39,
+            ..Head::default()
+        },
+        0.,
+        (0., 0.),
+        0.,
+    );
+    el().size(182., 182.)
+        .pixels_fit(&canvas.finish(), SurfaceFit::Fit)
+}
+
 impl Look {
     pub fn preview(self, size: f32) -> El {
         Pose::new(Activity::Idle, 0, 0., size > 84.).display(self, size)

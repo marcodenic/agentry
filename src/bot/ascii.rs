@@ -47,7 +47,17 @@ pub(super) struct Canvas {
 
 impl Canvas {
     pub fn new(large: bool, look: Look) -> Self {
-        let side = if large { 384 } else { 96 };
+        Self::with_size(if large { 384 } else { 96 }, look)
+    }
+
+    pub fn for_icon() -> Self {
+        let mut canvas = Self::with_size(960, Look::default());
+        canvas.palette.base = [147., 90., 255.];
+        canvas.palette.shade = [73., 29., 180.];
+        canvas
+    }
+
+    fn with_size(side: usize, look: Look) -> Self {
         Self {
             side,
             pixels: vec![0; 4 * side * side],
@@ -76,7 +86,7 @@ impl Canvas {
         let alpha = (255. * intensity) as u8;
         let half = self.side as f32 * 0.5;
         let s = if self.side > 96 && radius > 0.34 {
-            2
+            (self.side / 192) as i32
         } else {
             1
         };
@@ -103,7 +113,7 @@ impl Canvas {
                 );
                 let tint = mix(tint, self.palette.rim, 0.58 * edge);
                 let ink = mix(tint, self.palette.ink, 0.18 + 0.14 * light);
-                let solid = if self.side == 96 || radius < 0.13 {
+                let solid = if self.side == 96 || self.side == 960 || radius < 0.13 {
                     0.84
                 } else {
                     0.51
