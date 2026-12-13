@@ -30,12 +30,14 @@ struct State {
     selected: String,
     projects: Vec<String>,
     jobs: Vec<Job>,
-    tick: usize,
+    motions: bot::Motions,
+    bots: bot::Roster,
+    editing_bot: Option<(String, bot::Look)>,
     archive: bool,
     compact: bool,
     picker: bool,
     connected: bool,
-    sending: bool,
+    pending: Option<String>,
     idle: bool,
     size: Option<(f32, f32)>,
     drafts: std::collections::HashMap<String, (TextEdit, String)>,
@@ -50,6 +52,7 @@ impl State {
         if let Ok(buf) = std::fs::read(client::directory().join("preferences.json"))
             && let Ok(p) = serde_json::from_slice::<Value>(&buf)
         {
+            s.bots.custom = serde_json::from_value(p["bots"].clone()).unwrap_or_default();
             s.project = p["project"].as_str().unwrap_or_default().to_owned();
             s.lead = TextEdit::new(p["lead"].as_str().unwrap_or_default());
             s.worker = TextEdit::new(p["worker"].as_str().unwrap_or_default());
@@ -61,11 +64,28 @@ impl State {
     }
     fn save(&mut self) {
         let dir = client::directory();
-        let p = json!({"lead":self.lead.text.trim(),"worker":self.worker.text.trim(),"idle":self.idle,"project":self.project,"relay":self.relay,"privacy":self.privacy});
+        let p = json!({
+            "lead": self.lead.text.trim(),
+            "worker": self.worker.text.trim(),
+            "idle": self.idle,
+            "project": self.project,
+            "relay": self.relay,
+            "privacy": self.privacy,
+            "bots": self.bots.custom,
+        });
         if let Err(e) = std::fs::create_dir_all(&dir)
             .and_then(|_| std::fs::write(dir.join("preferences.json"), p.to_string()))
         {
             self.issue = e.to_string()
+        }
+    }
+    fn edit_bot(&mut self, path: &str) {
+        self.editing_bot = Some((path.to_owned(), self.bots.get(path)));
+    }
+    fn save_bot(&mut self) {
+        if let Some((path, look)) = self.editing_bot.take() {
+            self.bots.set(path, look);
+            self.save();
         }
     }
     fn current(&self) -> Option<&Job> {
@@ -87,6 +107,9 @@ impl State {
         if self.settings {
             self.settings = false;
             self.save();
+            return;
+        }
+        if self.editing_bot.take().is_some() {
             return;
         }
         if !self.selected.is_empty() {
@@ -155,19 +178,63 @@ impl State {
         self.image = p.to_string_lossy().to_string()
     }
     fn dispatch(&mut self, v: Value) {
-        if self.sending {
+        if self.pending.is_some() {
             return;
         }
+        let action = v["Action"].as_str().unwrap_or_default().to_owned();
         if let Some(tx) = &self.sender
             && tx.send(v).is_ok()
         {
-            self.sending = true
+            self.pending = Some(action)
         } else {
             self.issue = "Service is offline".into()
         }
     }
     fn send(&mut self, action: &str) {
-        self.dispatch(json!({"Action":action,"Lead":self.lead.text.trim(),"WorkerModel":self.worker.text.trim(),"Relay":self.relay,"ID":self.selected,"PromptID":self.current().map(|j|j.prompt.as_str()).unwrap_or(""),"Project":self.project,"Text":self.editor.text,"Image":self.image}))
+        let mut request = json!({"Action": action, "ID": self.selected});
+        if matches!(action, "allow" | "deny" | "answer") {
+            request["PromptID"] = json!(self.current().map(|j| j.prompt.as_str()).unwrap_or(""));
+        }
+        if matches!(action, "new" | "send" | "answer") {
+            request["Text"] = json!(self.editor.text);
+            request["Image"] = json!(self.image);
+        }
+        if matches!(action, "new" | "send" | "retry") {
+            request["Lead"] = json!(self.lead.text.trim());
+        }
+        if action == "new" {
+            request["WorkerModel"] = json!(self.worker.text.trim());
+            request["Relay"] = json!(self.relay);
+            request["Project"] = json!(self.project);
+        }
+        self.dispatch(request)
+    }
+    fn restore_message(&mut self, index: usize) {
+        if !self.editor.text.is_empty() || !self.image.is_empty() {
+            self.issue = "Clear the current draft before restoring a message.".into();
+            return;
+        }
+        let Some(job) = self.current() else { return };
+        let Some(event) = job.events.get(index) else {
+            return;
+        };
+        if !job.prompt.is_empty()
+            || !matches!(
+                event.delivery.as_str(),
+                "rejected" | "unconfirmed" | "unsent"
+            )
+        {
+            return;
+        }
+        let image = job
+            .events
+            .get(index + 1)
+            .filter(|e| e.who == "Image")
+            .map(|e| e.text.clone())
+            .unwrap_or_default();
+        self.editor = TextEdit::new(&event.text);
+        self.image = image;
+        self.issue.clear();
     }
     fn submit(&mut self, tx: &mut Tx) {
         if self.editor.text.trim().is_empty() {
@@ -249,11 +316,28 @@ fn fixture(s: &mut State) {
             events: vec![client::Event {
                 who: "Agent 0".into(),
                 text: update.to_string(),
+                ..Default::default()
             }],
             ..Job::default()
         });
     }
+    s.bots.register(&s.projects);
     s.project = s.projects[0].clone()
+}
+fn live_fixture(s: &mut State, writing: bool) {
+    fixture(s);
+    let job = &mut s.jobs[1];
+    job.status = "Working".into();
+    job.events = vec![client::Event {
+        who: "You".into(),
+        text: "Can you make the panel remember its width when I switch displays?".into(),
+        ..Default::default()
+    }];
+    if writing {
+        job.stream_id = "sample".into();
+        job.stream="I found where the window resets its width. I’ll save the last size and check it against the space available on the new display.".into();
+    }
+    s.selected = job.id.clone();
 }
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
@@ -262,6 +346,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.back()
             }
             s.select("");
+            s.editing_bot = None;
             s.archive = false;
             s.picker = false;
             tx.focus("draft", false)
@@ -307,6 +392,8 @@ fn main() {
                 fixture(s);
                 s.selected = "2".into()
             }),
+            ("thinking", |s| live_fixture(s, false)),
+            ("replying", |s| live_fixture(s, true)),
             ("welcome", |s| s.connected = true),
             ("mini", |s| {
                 fixture(s);
@@ -315,6 +402,11 @@ fn main() {
             ("ambient", |s| {
                 fixture(s);
                 s.desktop.manual = true
+            }),
+            ("bot-editor", |s| {
+                fixture(s);
+                s.picker = true;
+                s.edit_bot("/Projects/rovvv");
             }),
             ("picker", |s| {
                 fixture(s);
@@ -456,6 +548,176 @@ mod tests {
         );
     }
 
+    fn reply(rt: &mut Runtime<State>, request: Option<&Value>, data: Value) {
+        let snapshot = serde_json::from_value(data).unwrap();
+        rt.update(|s, _| {
+            client::apply(s, request, Ok(snapshot));
+        });
+        rt.frame(0.05);
+    }
+
+    #[test]
+    fn send_opens_a_job_and_streams_one_reply_until_review() {
+        let mut rt = panel();
+        let (send, rx) = std::sync::mpsc::channel();
+        rt.state.sender = Some(send);
+        rt.state.editor = TextEdit::new("Hello");
+        press(&mut rt, "send");
+        let request = rx.try_recv().unwrap();
+        assert!(rt.find("sending").is_some());
+        let mut job = json!({"ID":"new-id","Status":"Starting","Title":"Hello","Project":request["Project"],"Events":[{"Who":"You","Text":"Hello"}]});
+        reply(
+            &mut rt,
+            Some(&request),
+            json!({"Selected":"new-id","Projects":[request["Project"]],"Jobs":[job]}),
+        );
+        assert_eq!(rt.state.selected, "new-id");
+        assert!(rt.state.editor.text.is_empty());
+        assert!(rt.find("sending").is_none());
+        assert!(rt.find("waiting").is_some());
+        let displayed = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref() == Some("reply-m1-body"))
+                .filter_map(|e| e.text)
+                .collect::<Vec<_>>()
+        };
+        for text in ["Hello", "Hello, 🌍"] {
+            reply(
+                &mut rt,
+                None,
+                json!({"Streams":[{"ID":"new-id","StreamID":"m1","Stream":text}]}),
+            );
+            assert_eq!(rt.state.jobs.len(), 1);
+            assert_eq!(rt.state.jobs[0].activity(), "Replying");
+            assert!(rt.find("waiting").is_none());
+            assert_eq!(displayed(&rt), [text]);
+        }
+        job["Status"] = json!("Review");
+        job["Events"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"Who":"Agent 0","StreamID":"m1","Text":"Hello, 🌍!"}));
+        reply(&mut rt, None, json!({"Jobs":[job]}));
+        assert_eq!(displayed(&rt), ["Hello, 🌍!"]);
+        assert_eq!(rt.state.jobs[0].activity(), "Review");
+        assert!(rt.find("done").is_some());
+        assert!(rt.find("waiting").is_none());
+    }
+
+    #[test]
+    fn long_draft_stays_above_controls_and_scrolls_to_the_caret() {
+        let text = format!(
+            "Wrapped lines and blank lines.\n\nhttps://example.com/{}\n\n{}end",
+            "abc".repeat(40),
+            "Another line of text.\n".repeat(20)
+        );
+        for size in [(470., 565.), (360., 420.)] {
+            let mut rt = panel();
+            let (send, rx) = std::sync::mpsc::channel();
+            rt.state.sender = Some(send);
+            rt.set_viewport(size, 2.);
+            rt.frame(0.);
+            let send_position = rt.find("send").unwrap();
+            press(&mut rt, "draft");
+            rt.paste(text.clone());
+            rt.frame(0.05);
+
+            let elements = rt.elements();
+            let element = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            let viewport = element("draft-scroll");
+            let [_, top, _, height] = viewport.rect;
+            assert!(viewport.clips && height <= 100.);
+            let caret = element("draft").caret.unwrap();
+            assert!(caret[1] >= top - 1. && caret[1] + caret[3] <= top + height + 1.);
+            for control in ["projects", "image", "send"] {
+                assert!(top + height < element(control).rect[1]);
+            }
+            let offset = rt.scroll_offset_f64("draft-scroll").unwrap().1;
+            assert!(offset > 0.);
+            let (x, y) = rt.find("draft-scroll").unwrap();
+            rt.wheel(x, y, 120.);
+            for _ in 0..20 {
+                rt.frame(1. / 60.);
+            }
+            assert!(rt.scroll_offset_f64("draft-scroll").unwrap().1 < offset);
+            assert_eq!(rt.find("send").unwrap(), send_position);
+            press(&mut rt, "send");
+            assert_eq!(rx.try_recv().unwrap()["Text"], text);
+        }
+    }
+
+    #[test]
+    fn stream_follows_until_the_reader_scrolls_up() {
+        let mut s = State::default();
+        live_fixture(&mut s, true);
+        let mut rt = render_panel(s);
+        let grow = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                s.jobs[1]
+                    .stream
+                    .push_str(&"More text arriving here.\n".repeat(40))
+            });
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+        };
+        grow(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("log-1"), Some(true));
+        let (x, y) = rt.find("log-1").unwrap();
+        rt.wheel(x, y, 190.);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(rt.scroll_pinned("log-1"), Some(false));
+        let position = rt.scroll_offset_f64("log-1").unwrap().1;
+        grow(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("log-1"), Some(false));
+        assert!((rt.scroll_offset_f64("log-1").unwrap().1 - position).abs() < 1.);
+    }
+
+    #[test]
+    fn late_send_ack_keeps_the_current_draft_and_view() {
+        let mut rt = panel();
+        let (send, rx) = std::sync::mpsc::channel();
+        rt.state.sender = Some(send);
+        rt.state.editor = TextEdit::new("Original");
+        press(&mut rt, "send");
+        let request = rx.try_recv().unwrap();
+        press(&mut rt, "job-2");
+        rt.state.editor = TextEdit::new("My other draft");
+        reply(
+            &mut rt,
+            Some(&request),
+            json!({"Selected":"new","Jobs":[{"ID":"2","Status":"Working"}]}),
+        );
+        assert_eq!(rt.state.selected, "2");
+        assert_eq!(rt.state.editor.text, "My other draft");
+        assert!(!rt.state.drafts.contains_key(""));
+    }
+
+    #[test]
+    fn rejected_send_keeps_the_input_and_clears_the_indicator() {
+        let mut rt = panel();
+        let (send, rx) = std::sync::mpsc::channel();
+        rt.state.sender = Some(send);
+        rt.state.editor = TextEdit::new("Keep this");
+        press(&mut rt, "send");
+        reply(
+            &mut rt,
+            Some(&rx.try_recv().unwrap()),
+            json!({"Error":"Busy"}),
+        );
+        assert_eq!(rt.state.issue, "Busy");
+        assert_eq!(rt.state.editor.text, "Keep this");
+        assert!(rt.find("sending").is_none());
+        assert!(rt.state.selected.is_empty());
+    }
     #[test]
     fn attachment_picker_accepts_cancellation() {
         let mut rt = panel();
@@ -480,6 +742,31 @@ mod tests {
         assert_eq!(rt.state.editor.text, "please verify");
     }
     #[test]
+    fn editing_another_projects_bot_does_not_redirect_a_draft() {
+        let mut rt = panel();
+        rt.state.editor = TextEdit::new("Keep typing here");
+        let chosen = rt.state.project.clone();
+        let other = rt.state.projects[1].clone();
+        let old = rt.state.bots.get(&other);
+        press(&mut rt, "projects");
+        press(&mut rt, "edit-bot-1");
+        press(&mut rt, "shape-Leaf");
+        press(&mut rt, "colour-Brown");
+        let (path, look) = rt.state.editing_bot.as_ref().unwrap();
+        assert_eq!(path, &other);
+        assert_eq!(look.shape, bot::Shape::Leaf);
+        assert_eq!(look.colour, bot::Colour::Brown);
+        press(&mut rt, "bot-auto");
+        assert_eq!(rt.state.editing_bot.as_ref().unwrap().1, old);
+        press(&mut rt, "shape-Gem");
+        press(&mut rt, "back");
+        assert!(rt.state.editing_bot.is_none());
+        assert_eq!(rt.state.bots.get(&other), old);
+        assert!(rt.state.picker);
+        assert_eq!(rt.state.project, chosen);
+        assert_eq!(rt.state.editor.text, "Keep typing here");
+    }
+    #[test]
     fn new_job_routes_to_selected_project() {
         let mut rt = panel();
         let (send, rx) = std::sync::mpsc::channel();
@@ -493,16 +780,66 @@ mod tests {
         assert_eq!(v["Text"], "Fix pinning");
     }
     #[test]
-    fn decision_is_bound_to_its_request() {
+    fn retry_preserves_unsent_draft() {
         let mut rt = panel();
-        rt.state.jobs[0].status = "Approval".into();
-        rt.state.jobs[0].prompt = "once".into();
+        rt.state.jobs[0].status = "Failed".into();
+        rt.state.jobs[0].retry_model = true;
         let (send, rx) = std::sync::mpsc::channel();
         rt.state.sender = Some(send);
         press(&mut rt, "job-0");
-        press(&mut rt, "deny");
-        let v = rx.try_recv().unwrap();
-        assert_eq!(v["PromptID"], "once");
-        assert_eq!(v["Action"], "deny")
+        rt.state.editor = TextEdit::new("not sent yet");
+        press(&mut rt, "retry");
+        let req = rx.try_recv().unwrap();
+        assert_eq!(req["Action"], "retry");
+        assert_eq!(req["ID"], "0");
+        assert!(req.get("Text").is_none());
+        assert_eq!(rt.state.editor.text, "not sent yet");
+    }
+    #[test]
+    fn decisions_are_bound_to_the_request_and_never_include_a_draft() {
+        for action in ["allow", "deny"] {
+            let mut rt = panel();
+            rt.state.jobs[0].status = "Approval".into();
+            rt.state.jobs[0].prompt = "once".into();
+            let (send, rx) = std::sync::mpsc::channel();
+            rt.state.sender = Some(send);
+            press(&mut rt, "job-0");
+            rt.state.editor = TextEdit::new("private draft");
+            rt.state.image = "private.png".into();
+            press(&mut rt, action);
+            let v = rx.try_recv().unwrap();
+            assert_eq!(v, json!({"Action":action,"ID":"0","PromptID":"once"}));
+            reply(
+                &mut rt,
+                Some(&v),
+                json!({"Selected":"0","Jobs":[{"ID":"0","Status":"Working"}]}),
+            );
+            assert_eq!(rt.state.editor.text, "private draft");
+            assert_eq!(rt.state.image, "private.png");
+        }
+    }
+
+    #[test]
+    fn restore_undelivered_message_is_explicit_and_preserves_drafts() {
+        let mut rt = panel();
+        let (send, rx) = std::sync::mpsc::channel();
+        rt.state.sender = Some(send);
+        press(&mut rt, "job-0");
+        reply(
+            &mut rt,
+            None,
+            json!({"Jobs":[{"ID":"0","Status":"Review","Events":[
+                {"Who":"You","Text":"try again","Delivery":"unconfirmed"},
+                {"Who":"Image","Text":"old.png"}
+            ]}]}),
+        );
+        rt.state.editor = TextEdit::new("another draft");
+        press(&mut rt, "restore-0");
+        assert_eq!(rt.state.editor.text, "another draft");
+        rt.state.editor = TextEdit::default();
+        press(&mut rt, "restore-0");
+        assert_eq!(rt.state.editor.text, "try again");
+        assert_eq!(rt.state.image, "old.png");
+        assert!(rx.try_recv().is_err());
     }
 }

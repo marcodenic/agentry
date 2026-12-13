@@ -10,11 +10,9 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -30,16 +28,23 @@ func fallback(a, b string) string {
 	return b
 }
 func executable(key, name string) string { return fallback(os.Getenv(key), name) }
-func process(ctx context.Context, dir, exe string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
-	return cmd
+
+// The standalone binary on PATH can predate models enabled in the desktop app.
+// Keep explicit executable overrides authoritative, including in tests.
+func codexExecutable() string {
+	if path := os.Getenv("AGENTRY_CODEX"); path != "" {
+		return path
+	}
+	for _, app := range []string{"ChatGPT", "Codex"} {
+		path := "/Applications/" + app + ".app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			return path
+		}
+	}
+	return "codex"
 }
 
-const instructions = `You are Agent 0, the user's lead in Agentry. Work in the selected checkout on its current branch. Never create worktrees or switch branches. Own the outcome. Prefer the agentry_delegate tool for bounded implementation and independent reviews. Use agentry_research to fan out two or three independent read-only investigations in parallel. Use a single writer. You may delegate multiple times. Never launch another harness via shell. Give each worker a specific scope and acceptance criteria. Inspect its changes yourself, run relevant checks and send work back if necessary. For questions requiring the user, call agentry_ask. Keep progress updates short. Finish with the result, changes, checks actually run, and any outstanding risks. Do not commit, publish, or send messages unless explicitly requested.`
+const instructions = `You are Agent 0, the user's lead in Agentry. Work in the selected checkout on its current branch. Never create worktrees or switch branches. Own the outcome. Prefer the agentry_delegate tool for bounded implementation and independent reviews. Use agentry_research to fan out two or three independent read-only investigations in parallel. Use a single writer. You may delegate multiple times. Never launch another harness via shell. Give each worker a specific scope and acceptance criteria. Inspect its changes yourself, run relevant checks and send work back if necessary. For questions requiring the user, call agentry_ask. Keep progress updates short. Finish with the result, changes, checks actually run, and any outstanding risks. Earlier messages are conversation history. Recheck current files as needed and never treat past approvals as permission for new actions. Do not commit, publish, or send messages unless explicitly requested.`
 
 func tool(name, desc, field string, review bool) obj {
 	props := obj{field: obj{"type": "string"}}
@@ -146,10 +151,80 @@ func (b *board) handleRequest(j *Job, live *run, method string, p obj) (obj, err
 	return nil, nil
 }
 
-func (b *board) lead(j *Job, live *run, r Request) (string, error) {
+// Follow-ups use the visible conversation in Agentry, including jobs from
+// older versions. Never resume a Desktop thread or promote tool logs to a
+// user or developer message. Files at attachment paths may have changed.
+func conversation(events []Event) []obj {
+	var items []obj
+	for i := 0; i < len(events); i++ {
+		e := events[i]
+		var role, kind string
+		text := e.Text
+		switch e.Who {
+		case "You":
+			if e.Delivery != "" && e.Delivery != "accepted" {
+				continue
+			}
+			role, kind = "user", "input_text"
+			if i+1 < len(events) && events[i+1].Who == "Image" {
+				i++
+				text += "\n[Earlier image attachment, path only: " + events[i].Text + "]"
+			}
+			// A rejected prompt must not be silently resubmitted alongside a retry.
+			if e.Delivery == "" && i+1 < len(events) && events[i+1].Who == "Error" {
+				continue
+			}
+		case "Agent 0":
+			role, kind = "assistant", "output_text"
+		default:
+			continue
+		}
+		items = append(items, obj{"type": "message", "role": role, "content": []obj{{"type": kind, "text": text}}})
+	}
+	return items
+}
+
+// Events are append-only while a turn is live. Keep the original timeline
+// position even if concurrent steering responses arrive out of order.
+func (b *board) delivery(j *Job, index int, state, problem string) {
+	b.Lock()
+	defer b.Unlock()
+	j.Events[index].Delivery = state
+	if problem != "" {
+		j.Update = shorten(problem, 240)
+		j.note("Agentry", problem)
+	}
+	b.save(j)
+}
+
+// A queued request never reached the wire. A lost reply is ambiguous and
+// must never trigger automatic replay, including after a service restart.
+func (j *Job) finishSteers(start int) bool {
+	missed := false
+	for i := start; i < len(j.Events); i++ {
+		e := &j.Events[i]
+		switch e.Delivery {
+		case "queued":
+			e.Delivery = "unsent"
+		case "sending":
+			e.Delivery = "unconfirmed"
+		case "unconfirmed", "rejected":
+		default:
+			continue
+		}
+		missed = true
+	}
+	return missed
+}
+
+func (b *board) lead(j *Job, live *run, r Request, prior []Event) (string, error) {
 	ctx, cancel := context.WithCancel(live.ctx)
 	defer cancel()
-	cmd := process(ctx, j.Project, executable("AGENTRY_CODEX", "codex"), "app-server", "--stdio")
+	cmd, closePipes, e := b.process(ctx, j.Project, codexExecutable(), "app-server", "--stdio")
+	if e != nil {
+		return "", e
+	}
+	defer closePipes()
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		return "", e
@@ -190,11 +265,13 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 	if e = send(1, "initialize", obj{"clientInfo": obj{"name": "agentry", "title": "Agentry", "version": "0.1.0"}, "capabilities": obj{"experimentalApi": true}}); e != nil {
 		return "", e
 	}
-	var turn, final string
-	var incoming <-chan Request
+	var thread, turn string
+	var reply assistantReply
+	var incoming <-chan steer
+	pending := make(map[string]int)
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
-	seq := 3
+	seq := 4
 	for {
 		select {
 		case <-ctx.Done():
@@ -203,7 +280,9 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 			return "", errors.New("Codex took more than a minute to start. Check sign-in and model access.")
 		case steer := <-incoming:
 			seq++
-			if e = send(seq, "turn/steer", obj{"threadId": j.Thread, "expectedTurnId": turn, "input": inputs(steer)}); e != nil {
+			pending[fmt.Sprint(seq)] = steer.event
+			b.delivery(j, steer.event, "sending", "")
+			if e = send(seq, "turn/steer", obj{"threadId": thread, "expectedTurnId": turn, "input": inputs(steer.input)}); e != nil {
 				return "", e
 			}
 		case m, ok := <-inbox:
@@ -216,9 +295,24 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 			meth := str(m, "method")
 			p := object(m, "params")
 			id := m["id"]
+			// Server requests use a separate ID space and can overlap ours.
+			if idx, found := pending[fmt.Sprint(id)]; found && meth == "" {
+				delete(pending, fmt.Sprint(id))
+				if failure := object(m, "error"); failure != nil {
+					b.delivery(j, idx, "rejected", fallback(str(failure, "message"), "Codex rejected this message."))
+				} else if turn != "" && str(object(m, "result"), "turnId") == turn {
+					b.delivery(j, idx, "accepted", "")
+				} else {
+					b.delivery(j, idx, "unconfirmed", "Codex did not confirm this message for the current turn.")
+				}
+				continue
+			}
 			if failure := object(m, "error"); failure != nil {
 				msg := fallback(str(failure, "message"), "Unknown Codex request error")
-				if fmt.Sprint(id) == "1" || fmt.Sprint(id) == "2" || fmt.Sprint(id) == "3" {
+				switch fmt.Sprint(id) {
+				case "3":
+					return "", fmt.Errorf("Could not restore the Agentry conversation. Update the Codex CLI. %s", msg)
+				case "1", "2", "4":
 					return "", errors.New(msg)
 				}
 				b.change(j, "Working", "Could not steer: "+msg, "Agentry")
@@ -248,39 +342,44 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 				if model := fallback(j.Lead, os.Getenv("AGENTRY_LEAD_MODEL")); model != "" {
 					params["model"] = model
 				}
-				method := "thread/start"
-				if j.Thread != "" {
-					method = "thread/resume"
-					params["threadId"] = j.Thread
-				} else {
-					params["dynamicTools"] = []obj{tool("agentry_delegate", "Run a bounded Claude Code worker in this project and return its result.", "task", true), researchTool(), tool("agentry_ask", "Ask the user a question and wait for an answer.", "question", false)}
-				}
-				if e = send(2, method, params); e != nil {
+				params["ephemeral"] = true
+				params["dynamicTools"] = []obj{tool("agentry_delegate", "Run a bounded Claude Code worker in this project and return its result.", "task", true), researchTool(), tool("agentry_ask", "Ask the user a question and wait for an answer.", "question", false)}
+				if e = send(2, "thread/start", params); e != nil {
 					return "", e
 				}
 			case "2":
-				thread := str(object(result, "thread"), "id")
-				if thread == "" {
-					return "", errors.New("Codex returned no thread ID")
+				started := object(result, "thread")
+				thread = str(started, "id")
+				if thread == "" || started["ephemeral"] != true {
+					return "", errors.New("Codex did not confirm a temporary session. Update the Codex CLI before sending.")
 				}
-				b.Lock()
-				j.Thread = thread
-				b.save(j)
-				b.Unlock()
 				b.change(j, "Working", "Agent 0 · "+fallback(str(result, "model"), "Codex"), "")
-				if e = send(3, "turn/start", obj{"threadId": thread, "input": inputs(r)}); e != nil {
+				if items := conversation(prior); len(items) > 0 {
+					if e = send(3, "thread/inject_items", obj{"threadId": thread, "items": items}); e != nil {
+						return "", e
+					}
+					continue
+				}
+				fallthrough
+			case "3":
+				if e = send(4, "turn/start", obj{"threadId": thread, "input": inputs(r)}); e != nil {
 					return "", e
 				}
-			case "3":
+			case "4":
 				timer.Stop()
 				turn = str(object(result, "turn"), "id")
 				incoming = live.input
 			}
-			if t := str(p, "threadId"); t != "" && t != j.Thread {
+			if t := str(p, "threadId"); t != "" && t != thread {
+				continue
+			}
+			if id := str(p, "turnId"); id != "" && turn != "" && id != turn {
 				continue
 			}
 			item := object(p, "item")
 			switch meth {
+			case "item/agentMessage/delta":
+				reply.delta(b, j, str(p, "itemId"), str(p, "delta"))
 			case "item/started":
 				switch str(item, "type") {
 				case "commandExecution":
@@ -298,10 +397,7 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 			case "item/completed":
 				switch str(item, "type") {
 				case "agentMessage":
-					final = str(item, "text")
-					if str(item, "phase") != "final_answer" {
-						b.change(j, "Working", final, "Agent 0")
-					}
+					reply.complete(b, j, str(item, "id"), str(item, "text"), str(item, "phase"))
 				case "commandExecution":
 					b.change(j, "Checking", fmt.Sprintf("Exit %v · %s", item["exitCode"], shorten(str(item, "aggregatedOutput"), 1200)), "Result")
 				case "fileChange":
@@ -318,10 +414,13 @@ func (b *board) lead(j *Job, live *run, r Request) (string, error) {
 				if str(t, "status") != "completed" {
 					return "", errors.New(fallback(str(object(t, "error"), "message"), "Turn "+str(t, "status")))
 				}
-				if final == "" {
+				if reply.text.Len() > 0 {
+					reply.complete(b, j, reply.id, reply.text.String(), "final_answer")
+				}
+				if reply.final == "" {
 					return "", errors.New("Turn ended without a result. Inspect the project before resuming.")
 				}
-				return final, nil
+				return reply.final, nil
 			}
 		}
 	}
@@ -378,7 +477,11 @@ func (b *board) worker(j *Job, parent context.Context, brief string, readonly bo
 		tools += ",Edit,Write"
 		mode = "acceptEdits"
 	}
-	cmd := process(ctx, j.Project, executable("AGENTRY_CLAUDE", "claude"), "-p", "--model", fallback(j.WorkerModel, fallback(os.Getenv("AGENTRY_WORKER_MODEL"), "opus")), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--tools", tools, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}")
+	cmd, closePipes, e := b.process(ctx, j.Project, executable("AGENTRY_CLAUDE", "claude"), "-p", "--no-session-persistence", "--model", fallback(j.WorkerModel, fallback(os.Getenv("AGENTRY_WORKER_MODEL"), "opus")), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--tools", tools, "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}")
+	if e != nil {
+		return "", e
+	}
+	defer closePipes()
 	cmd.Stdin = strings.NewReader("Work only inside " + j.Project + ". Do not delegate. Report files changed, findings, limitations and suggested checks. Agent 0 handles shell commands and verification.\n" + brief)
 	out, e := cmd.StdoutPipe()
 	if e != nil {

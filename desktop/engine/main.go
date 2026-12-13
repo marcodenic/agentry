@@ -22,44 +22,54 @@ import (
 )
 
 type Event struct {
-	Who, Text string
-	At        int64
+	StreamID, Delivery string `json:",omitempty"`
+	Who, Text          string
+	At                 int64
 }
 type Worker struct{ Name, Brief, Status string }
 type Job struct {
-	Workers                                                        []Worker
-	Lead, WorkerModel                                              string
-	Relay                                                          bool
-	ID, Project, Title, Thread, Status, Update, Question, PromptID string
-	Events                                                         []Event
-	Updated                                                        int64
-	Archived                                                       bool
+	StreamID, Stream                                       string `json:",omitempty"`
+	Workers                                                []Worker
+	Lead, WorkerModel                                      string
+	Relay                                                  bool
+	ID, Project, Title, Status, Update, Question, PromptID string
+	Events                                                 []Event
+	Updated                                                int64
+	Archived, RetryModel                                   bool
 }
 type Request struct {
+	WaitMS                                                        int
 	Revision                                                      string
 	Action, Project, ID, Text, Image, PromptID, Lead, WorkerModel string
 	Relay                                                         bool
 }
 type Result struct {
+	Streams         []StreamUpdate `json:",omitempty"`
 	Revision        string
 	Unchanged       bool
 	Jobs            []*Job
 	Projects        []string
 	Error, Selected string
 }
+type steer struct {
+	input Request
+	event int
+}
 type run struct {
 	ctx     context.Context
 	stop    context.CancelFunc
-	input   chan Request
+	input   chan steer
 	answers chan Request
 }
 type board struct {
+	changed  chan struct{}
 	revision string
 	sync.Mutex
-	db       *sql.DB
-	jobs     []*Job
-	projects []string
-	live     map[string]*run
+	db          *sql.DB
+	serviceLock *os.File
+	jobs        []*Job
+	projects    []string
+	live        map[string]*run
 }
 
 func uid() string {
@@ -77,12 +87,55 @@ func shorten(s string, n int) string {
 	return string(r)
 }
 func (j *Job) note(who, what string) {
-	j.Events = append(j.Events, Event{who, shorten(what, 32000), time.Now().Unix()})
+	if who != "You" && who != "Agent 0" {
+		what = shorten(what, 32000)
+	}
+	j.Events = append(j.Events, Event{Who: who, Text: what, At: time.Now().Unix()})
+}
+
+// Only offer replay for an input rejected before any action ran. Job history
+// can contain an optional image and may predate structured error handling.
+func (j *Job) rejectedInput() (text, image string) {
+	i := len(j.Events) - 2
+	if i >= 0 && j.Events[i].Who == "Image" {
+		image = j.Events[i].Text
+		i--
+	}
+	if i < 0 || j.Events[i].Who != "You" || j.Events[i].Delivery != "" || (len([]rune(j.Events[i].Text)) == 32001 && strings.HasSuffix(j.Events[i].Text, "…")) {
+		return "", ""
+	}
+	return j.Events[i].Text, image
+}
+func (j *Job) describeFailure() {
+	if j.Status != "Failed" || len(j.Events) == 0 {
+		return
+	}
+	last := &j.Events[len(j.Events)-1]
+	if last.Who != "Error" {
+		return
+	}
+	var payload struct {
+		Error struct{ Code, Message, Subreason string }
+	}
+	if json.Unmarshal([]byte(last.Text), &payload) != nil {
+		return
+	}
+	e := payload.Error
+	if e.Code != "model_not_found" && e.Subreason != "model_not_in_accessible_catalog" {
+		return
+	}
+	text, _ := j.rejectedInput()
+	j.RetryModel = text != ""
+	last.Text = fallback(e.Message, "Codex could not access the selected model.") + " Check Agent 0 in Settings or update Codex."
+	j.Update = shorten(last.Text, 480)
 }
 func (b *board) save(j *Job) {
-	b.revision = uid()
+	b.notify(uid())
 	j.Updated = time.Now().Unix()
-	data, err := json.Marshal(j)
+	// A steer or other command can be saved while the assistant is writing.
+	persisted := *j
+	persisted.StreamID, persisted.Stream = "", ""
+	data, err := json.Marshal(persisted)
 	if err == nil {
 		_, err = b.db.Exec("INSERT INTO jobs(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", j.ID, data)
 	}
@@ -130,6 +183,7 @@ func load(path string) (*board, error) {
 		if err = json.Unmarshal(data, &j); err != nil {
 			return nil, err
 		}
+		j.describeFailure()
 		b.jobs = append(b.jobs, &j)
 	}
 	if err = rows.Err(); err != nil {
@@ -139,6 +193,7 @@ func load(path string) (*board, error) {
 		switch j.Status {
 		case "Review", "Done", "Failed", "Stopped":
 		default:
+			j.finishSteers(0)
 			j.Status = "Stopped"
 			j.Question = ""
 			j.PromptID = ""
@@ -161,22 +216,27 @@ func (b *board) change(j *Job, status, detail, who string) {
 }
 func (b *board) launch(j *Job, r Request) {
 	ctx, cancel := context.WithCancel(context.Background())
-	live := &run{ctx, cancel, make(chan Request, 8), make(chan Request, 1)}
+	live := &run{ctx, cancel, make(chan steer, 8), make(chan Request, 1)}
 	b.live[j.ID] = live
+	j.RetryModel = false
 	j.Workers = nil
 	j.Status = "Starting"
 	j.Update = "Starting Agent 0"
 	j.Archived = false
+	// Freeze the history boundary before appending this turn or any steers.
+	prior := j.Events
 	j.note("You", r.Text)
 	if r.Image != "" {
 		j.note("Image", r.Image)
 	}
 	b.save(j)
 	go func() {
-		final, err := b.lead(j, live, r)
+		final, err := b.lead(j, live, r, prior)
 		b.Lock()
 		defer b.Unlock()
 		delete(b.live, j.ID)
+		missed := j.finishSteers(len(prior))
+		j.StreamID, j.Stream = "", ""
 		j.Question = ""
 		j.PromptID = ""
 		switch {
@@ -187,10 +247,13 @@ func (b *board) launch(j *Job, r Request) {
 			j.Status = "Failed"
 			j.Update = shorten(err.Error(), 480)
 			j.note("Error", err.Error())
+			j.describeFailure()
 		default:
 			j.Status = "Review"
 			j.Update = shorten(final, 240)
-			j.note("Agent 0", final)
+			if missed {
+				j.Update = "Check undelivered or unconfirmed messages before accepting this result."
+			}
 		}
 		cancel()
 		b.save(j)
@@ -238,7 +301,7 @@ func (b *board) apply(r Request) (string, error) {
 				return "", nil
 			}
 		}
-		b.revision = uid()
+		b.notify(uid())
 		b.projects = append([]string{p}, b.projects...)
 		return "", nil
 	}
@@ -280,18 +343,32 @@ func (b *board) apply(r Request) (string, error) {
 		if (j.Status == "Approval") != (r.Action != "answer") {
 			return "", errors.New("Unexpected answer")
 		}
+		if r.Action != "answer" {
+			// Older panels included the entire editor in every request.
+			r = Request{Action: r.Action, ID: j.ID, PromptID: j.PromptID}
+		}
 		select {
 		case live.answers <- r:
 			j.PromptID = ""
 			j.Question = ""
 			j.Status = "Working"
 			j.Update = "Response sent"
-			j.note("You", r.Action+" "+r.Text)
+			if r.Action == "answer" {
+				j.note("You", r.Text)
+			} else {
+				j.note("Decision", r.Action)
+			}
 			b.save(j)
 			return j.ID, nil
 		default:
 			return "", errors.New("Agent is busy")
 		}
+	case "retry":
+		if live != nil || j.Status != "Failed" || !j.RetryModel {
+			return "", errors.New("This message is no longer available for retry")
+		}
+		r.Text, r.Image = j.rejectedInput()
+		fallthrough
 	case "new", "send":
 		r.Text = strings.TrimSpace(r.Text)
 		if r.Text == "" {
@@ -325,8 +402,9 @@ func (b *board) apply(r Request) (string, error) {
 				return "", errors.New("Answer the outstanding question first")
 			}
 			select {
-			case live.input <- r:
+			case live.input <- steer{input: r, event: len(j.Events)}:
 				j.note("You", r.Text)
+				j.Events[len(j.Events)-1].Delivery = "queued"
 				if r.Image != "" {
 					j.note("Image", r.Image)
 				}
@@ -346,6 +424,8 @@ func (b *board) apply(r Request) (string, error) {
 		}
 		if r.Action == "new" {
 			b.jobs = append([]*Job{j}, b.jobs...)
+		} else if j.RetryModel {
+			j.Lead = r.Lead
 		}
 		b.launch(j, r)
 		return j.ID, nil
@@ -355,6 +435,14 @@ func (b *board) apply(r Request) (string, error) {
 func (b *board) reply(r Request) []byte {
 	b.Lock()
 	defer b.Unlock()
+	if r.Action == "watch" {
+		b.wait(r)
+		if updates := b.streamUpdates(r.Revision); len(updates) > 0 {
+			data, _ := json.Marshal(Result{Revision: b.revision, Streams: updates})
+			return data
+		}
+		r.Action = "list"
+	}
 	if r.Action == "list" && r.Revision != "" && r.Revision == b.revision {
 		data, _ := json.Marshal(Result{Revision: b.revision, Unchanged: true})
 		return data
@@ -368,6 +456,10 @@ func (b *board) reply(r Request) []byte {
 	return data
 }
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "--supervise" {
+		supervise(os.Args[2:])
+		return
+	}
 	if len(os.Args) != 2 {
 		log.Fatal("usage: agentry-service DATA_DIRECTORY")
 	}
@@ -381,13 +473,27 @@ func main() {
 		log.Fatal(err)
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return
+	// During crash recovery provider supervisors hold the same lock until
+	// their children have exited. Allow a short window for that cleanup.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			log.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	b, err := load(filepath.Join(dir, "jobs.sqlite"))
 	if err != nil {
 		log.Fatal(err)
 	}
+	b.serviceLock = lock
 	path := filepath.Join(dir, "service.sock")
 	if f, e := os.Lstat(path); e == nil && f.Mode()&os.ModeSocket != 0 {
 		if err = os.Remove(path); err != nil {
