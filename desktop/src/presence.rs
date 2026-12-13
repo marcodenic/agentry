@@ -1,6 +1,13 @@
 use super::State;
 use rune::{AppHandle, KeepAwakeGuard, PowerEvent, Tx, WindowHandle};
 use std::time::Duration;
+#[derive(Debug, PartialEq)]
+enum Idle {
+    Windowed,
+    Prepare,
+    Present,
+}
+
 #[derive(Default)]
 pub struct Presence {
     pub app: Option<AppHandle<State>>,
@@ -11,13 +18,21 @@ pub struct Presence {
     dismissed: bool,
     last: f64,
     pub manual: bool,
-    pub unpinned: bool,
+    pub pinned: bool,
 }
 impl Presence {
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        if let Some(w) = &self.window {
+            w.set_always_on_top(self.pinned);
+        }
+    }
     pub fn full(&self) -> bool {
         self.manual || self.saved.is_some()
     }
     fn present(&self, on: bool, tx: &mut Tx) {
+        // Never fade private labels or a draft into the room display.
+        tx.settle_keep_scroll();
         #[cfg(target_os = "macos")]
         if let Some(id) = self.window.as_ref().and_then(WindowHandle::window_number) {
             unsafe extern "C" {
@@ -27,6 +42,11 @@ impl Presence {
             if unsafe { present_board(id as i32, on) } {
                 return;
             }
+        }
+        // The AppKit bridge saves and restores the native window level.
+        // Match it when the window has to use Rune's fullscreen fallback.
+        if let Some(w) = &self.window {
+            w.set_always_on_top(on || self.pinned);
         }
         tx.set_full_screen(on)
     }
@@ -55,6 +75,7 @@ impl Presence {
     pub fn escape(&mut self, tx: &mut Tx) {
         if self.saved.is_some() {
             self.dismissed = true;
+            self.wake = None;
             self.restore(tx)
         } else if self.manual {
             self.manual = false;
@@ -82,9 +103,6 @@ impl Presence {
             if !full {
                 self.present(false, tx)
             }
-            if let Some(w) = &self.window {
-                w.set_always_on_top(!self.unpinned)
-            }
             if let Some(a) = &self.app {
                 if minimized {
                     a.minimize()
@@ -94,30 +112,42 @@ impl Presence {
             }
         }
     }
-    pub fn tick(&mut self, active: bool, idle: f64, limit: f64, tx: &mut Tx) {
+    fn idle_state(&mut self, active: bool, idle: f64, limit: f64) -> Idle {
         let returned = idle < self.last || idle < 0.5;
         self.last = idle;
         if returned {
             self.dismissed = false;
         }
-        if !active || self.blocked != 0 || limit <= 0. {
-            self.wake = None;
+        if !active || returned || self.blocked != 0 || self.dismissed || limit <= 0. {
+            return Idle::Windowed;
+        }
+        if idle >= limit {
+            Idle::Present
+        } else if idle + 5. >= limit {
+            // Acquire the display assertion before macOS blanks the screen.
+            // The board itself stays windowed until the actual threshold.
+            Idle::Prepare
+        } else {
+            Idle::Windowed
+        }
+    }
+    pub fn tick(&mut self, active: bool, idle: f64, limit: f64, tx: &mut Tx) {
+        let state = self.idle_state(active, idle, limit);
+        if state != Idle::Present {
             self.restore(tx);
+        }
+        if state == Idle::Windowed {
+            self.wake = None;
             return;
         }
         if self.wake.is_none() {
             self.wake = KeepAwakeGuard::display("Agentry is working").ok()
         }
-        if returned {
-            self.restore(tx);
-            return;
-        }
-        if self.saved.is_none()
-            && !self.dismissed
-            && idle >= limit
+        if state == Idle::Present
+            && !self.full()
             && let (Some(a), Some(w)) = (&self.app, &self.window)
         {
-            let full = self.manual || w.placement().is_some_and(|p| p.full_screen);
+            let full = w.placement().is_some_and(|p| p.full_screen);
             self.saved = Some((a.is_visible(), a.is_minimized() == Some(true), full));
             a.open();
             if !full {
@@ -159,42 +189,69 @@ pub fn probe(h: AppHandle<State>) {
 pub fn timeout() -> f64 {
     if let Ok(t) = std::env::var("AGENTRY_IDLE_SECONDS")
         && let Ok(n) = t.parse::<f64>()
+        && n.is_finite()
     {
         return n;
     }
     #[cfg(target_os = "macos")]
     {
-        fn read(bin: &str, args: &[&str]) -> String {
-            std::process::Command::new(bin)
-                .args(args)
-                .output()
-                .map(|v| String::from_utf8_lossy(&v.stdout).into_owned())
-                .unwrap_or_default()
-        }
-        let sleep = read("/usr/bin/pmset", &["-g", "live"])
-            .lines()
-            .find_map(|line| {
-                let mut fields = line.split_whitespace();
-                (fields.next() == Some("displaysleep"))
-                    .then(|| fields.next()?.parse::<u64>().ok())
-                    .flatten()
-            })
-            .map(|n| 60 * n);
-        let saver = read(
-            "/usr/bin/defaults",
-            &["-currentHost", "read", "com.apple.screensaver", "idleTime"],
-        )
-        .trim()
-        .parse::<u64>()
-        .ok();
-        if sleep.is_some() || saver.is_some() {
-            return [sleep, saver]
-                .into_iter()
-                .flatten()
-                .filter(|i| *i > 0)
-                .min()
-                .unwrap_or(0) as f64;
-        }
+        let Ok(output) = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "live"])
+            .output()
+        else {
+            return 0.;
+        };
+        display_timeout(&String::from_utf8_lossy(&output.stdout))
     }
-    300.
+    #[cfg(not(target_os = "macos"))]
+    {
+        0.
+    }
+}
+
+// A screen saver can start much earlier than display sleep. If the current
+// power profile has no display timer, never take over the screen on a guess.
+fn display_timeout(settings: &str) -> f64 {
+    settings
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.next()? != "displaysleep" {
+                return None;
+            }
+            fields.next()?.parse::<u32>().ok()
+        })
+        .unwrap_or(0) as f64
+        * 60.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idle_presentation_waits_for_sleep_and_honours_dismissal() {
+        let mut p = Presence::default();
+        assert_eq!(p.idle_state(true, 45., 600.), Idle::Windowed);
+        assert_eq!(p.idle_state(true, 599., 600.), Idle::Prepare);
+        assert_eq!(p.idle_state(true, 600., 600.), Idle::Present);
+        p.dismissed = true;
+        assert_eq!(p.idle_state(true, 601., 600.), Idle::Windowed);
+        assert_eq!(p.idle_state(true, 0., 600.), Idle::Windowed);
+        assert_eq!(p.idle_state(false, 600., 600.), Idle::Windowed);
+        assert_eq!(p.idle_state(true, 600., 0.), Idle::Windowed);
+        p.blocked = 1;
+        assert_eq!(p.idle_state(true, 600., 600.), Idle::Windowed);
+        p.blocked = 0;
+        assert_eq!(p.idle_state(true, 600., 600.), Idle::Present);
+        assert_eq!(p.idle_state(true, 0., 600.), Idle::Windowed);
+    }
+    #[test]
+    fn only_use_the_display_sleep_timer() {
+        assert_eq!(
+            display_timeout(" sleep 1\n displaysleep 10 (prevented by Agentry)"),
+            600.
+        );
+        assert_eq!(display_timeout(" displaysleep 0"), 0.);
+        assert_eq!(display_timeout(" sleep 5"), 0.);
+    }
 }

@@ -34,7 +34,7 @@ type Job struct {
 	Relay                                                  bool
 	ID, Project, Title, Status, Update, Question, PromptID string
 	Events                                                 []Event
-	Updated                                                int64
+	Started, Updated                                       int64
 	Archived, RetryModel                                   bool
 }
 type Request struct {
@@ -220,6 +220,7 @@ func (b *board) launch(j *Job, r Request) {
 	b.live[j.ID] = live
 	j.RetryModel = false
 	j.Workers = nil
+	j.Started = time.Now().Unix()
 	j.Status = "Starting"
 	j.Update = "Starting Agent 0"
 	j.Archived = false

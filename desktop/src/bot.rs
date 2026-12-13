@@ -174,6 +174,10 @@ impl Motions {
         }
     }
 
+    pub fn board_face(&self, clock: Option<&Cx<State>>, job: &Job, look: Look, size: f32) -> El {
+        self.pose(clock, Some(job), size > 84.).display(look, size)
+    }
+
     pub fn face(
         &self,
         clock: Option<&Cx<State>>,

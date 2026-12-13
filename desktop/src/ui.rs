@@ -1,3 +1,4 @@
+mod board;
 mod bots;
 use super::{State, bot::Look, client::Job};
 use rune::{
@@ -146,111 +147,6 @@ fn preview(j: &Job, private: bool, full: bool) -> String {
         "{prefix}{}",
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     )
-}
-fn job_row(s: &State, j: &Job, t: Theme, clock: Option<&Cx<State>>, full: bool) -> El {
-    let private = full && s.privacy;
-    let look = s.bots.get(&j.project);
-    let id = j.id.clone();
-    let status = t.status(&j.status);
-    let mut inner = col()
-        .gap(if full { 8. } else { 3. })
-        .grow(1.)
-        .shrink()
-        .min_w(0.);
-    let head = row()
-        .w_full()
-        .center_y()
-        .gap(8.)
-        .child(
-            mono(
-                if private {
-                    format!("JOB · {:02}", identity(&j.id))
-                } else {
-                    name(&j.project).to_uppercase()
-                },
-                if full { 20. } else { 11. },
-                t.muted,
-            )
-            .truncate()
-            .shrink(),
-        )
-        .child(spacer())
-        .child(status_label(j, if full { 22. } else { 11. }, status));
-    inner = inner
-        .child(head)
-        .child(
-            label(
-                if private { "Agent 0" } else { &j.title },
-                if full { 36. } else { 16. },
-                610.,
-                t.ink,
-            )
-            .w_full()
-            .truncate(),
-        )
-        .child(
-            label(
-                preview(j, private, full),
-                if full { 20. } else { 13. },
-                440.,
-                t.muted,
-            )
-            .truncate()
-            .w_full(),
-        );
-    if j.active()
-        && let Some(workers) = &j.workers
-    {
-        let mut family = row().center_y().w_full().gap(8.);
-        let mut any = false;
-        for (i, w) in workers
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| !matches!(w.status.as_str(), "Finished" | "Failed"))
-        {
-            let icon = look.worker_face(clock, i, true, if full { 40. } else { 21. });
-            if full {
-                any = true;
-                family = family.child(icon);
-                if !private {
-                    family = family.child(mono(&w.name, 15., t.muted).truncate().shrink());
-                }
-            } else {
-                inner = inner.child(
-                    row().w_full().center_y().gap(6.).child(icon).child(
-                        mono(format!("{}  ·  {}", w.name, w.status), 11., t.muted)
-                            .truncate()
-                            .shrink()
-                            .min_w(0.),
-                    ),
-                );
-            }
-        }
-        if any {
-            inner = inner.child(family);
-        }
-    }
-    let mut r = row()
-        .key(format!("job-{id}"))
-        .w_full()
-        .center_y()
-        .px(if full { 44. } else { 15. })
-        .py(if full { 22. } else { 17. })
-        .gap(if full { 32. } else { 12. })
-        .child(s.motions.face(clock, Some(j), full, look))
-        .child(inner);
-    if !full {
-        r = r
-            .role("button")
-            .label(j.title.clone())
-            .focusable(true)
-            .hover(t.chip)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.select(&id);
-                tx.focus("draft", false)
-            })
-    }
-    r
 }
 fn picker(s: &State, t: Theme) -> El {
     let mut list = col().w_full().gap(6.).px(16.).py(14.);
@@ -596,13 +492,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(t.button(
                 "pin",
-                if s.desktop.unpinned { "Pin" } else { "Pinned" },
-                |s, _| {
-                    s.desktop.unpinned = !s.desktop.unpinned;
-                    if let Some(w) = &s.desktop.window {
-                        w.set_always_on_top(!s.desktop.unpinned)
-                    }
-                },
+                if s.desktop.pinned { "Pinned" } else { "Pin" },
+                |s, _| s.desktop.toggle_pin(),
             ))
             .child(
                 t.button("mini", "−", |s, tx| s.collapse(tx))
@@ -717,17 +608,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     } else {
         let mut list = col().key("jobs").w_full().grow(1.).shrink().min_h(0.);
-        let mut count = 0;
-        for j in &s.jobs {
-            if j.archived != (s.archive && !full) || full && !j.active() {
-                continue;
-            }
-            count += 1;
-            list = list
-                .child(job_row(s, j, t, clock, full))
-                .child(rule(t.line));
-        }
-        if count == 0 {
+        let jobs = board::visible(s, full);
+        if !jobs.is_empty() {
+            list = board::populate(list, &jobs, s, t, cx, clock, full);
+        } else {
             let mut empty = col()
                 .center()
                 .grow(1.)

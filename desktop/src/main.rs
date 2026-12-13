@@ -296,6 +296,11 @@ fn fixture(s: &mut State) {
             project: path,
             title: title.to_string(),
             status: status.to_string(),
+            started: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64
+                - (734 + 60 * i as i64),
             update: update.to_string(),
             workers: if i == 2 {
                 Some(vec![
@@ -387,6 +392,20 @@ fn main() {
         scenes: &[
             ("icon", |s| s.icon = true),
             ("board", fixture),
+            ("solo", |s| {
+                fixture(s);
+                s.jobs.truncate(1);
+                let j = &mut s.jobs[0];
+                j.status = "Searching".into();
+                j.title = "Trace the project history and find the original release".into();
+                j.update =
+                    "Looking through tags and release notes for the first public build.".into();
+            }),
+            ("pair", |s| {
+                fixture(s);
+                s.jobs.remove(1);
+                s.jobs.truncate(2);
+            }),
             ("settings", |s| s.settings = true),
             ("job", |s| {
                 fixture(s);
@@ -419,7 +438,7 @@ fn main() {
         WindowOptions::default()
             .borderless(true)
             .transparent(true)
-            .always_on_top(true)
+            .always_on_top(false)
             .min_size((360., 420.))
             .macos(|m| m.shadow(true)),
     )
@@ -520,6 +539,76 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.05);
     }
+    #[test]
+    fn pin_is_opt_in_and_independent_of_fullscreen() {
+        let mut rt = panel();
+        assert!(!rt.state.desktop.pinned);
+        press(&mut rt, "pin");
+        assert!(rt.state.desktop.pinned);
+        press(&mut rt, "full");
+        press(&mut rt, "exit-full");
+        assert!(rt.state.desktop.pinned);
+        press(&mut rt, "pin");
+        assert!(!rt.state.desktop.pinned);
+    }
+
+    #[test]
+    fn live_jobs_share_the_board_as_the_composer_and_window_resize() {
+        let mut rt = panel();
+        rt.update(|s, _| s.jobs.truncate(1));
+        let rect = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        for size in [(555., 1070.), (470., 565.), (360., 420.)] {
+            rt.set_viewport(size, 2.);
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+            }
+            let board = rect(&rt, "jobs");
+            let single = rect(&rt, "job-0");
+
+            assert!((board[3] - single[3]).abs() <= 1.5);
+            assert!(single[1] + single[3] <= rect(&rt, "composer")[1]);
+        }
+        rt.set_viewport((555., 1070.), 2.);
+        rt.update(|s, _| {
+            let mut second = s.jobs[0].clone();
+            second.id = "other".into();
+            s.jobs.push(second);
+            s.editor = TextEdit::new("line\n".repeat(20));
+        });
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        let a = rect(&rt, "job-0");
+        let b = rect(&rt, "job-other");
+        assert!((a[3] - b[3]).abs() <= 1.);
+        assert!((b[1] + b[3] - rect(&rt, "composer")[1]).abs() <= 1.5);
+        press(&mut rt, "job-other");
+        assert_eq!(rt.state.selected, "other");
+    }
+
+    #[test]
+    fn fullscreen_privacy_hides_project_details_and_worker_text() {
+        let mut rt = panel();
+        rt.state.privacy = true;
+        rt.set_viewport((1280., 800.), 2.);
+        rt.frame(0.05);
+        press(&mut rt, "full");
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+
+        assert!(text.iter().any(|t| t == "DELEGATING"));
+        assert!(!text.iter().any(|t| t.contains("BIGAGENT")
+            || t.contains("quiet hours")
+            || t.contains("delegation.go")
+            || t.contains("handoff")));
+        assert!(rt.find("job-3").is_none());
+    }
+
     #[test]
     fn first_project_click_opens_a_native_folder_dialog() {
         // A scripted dialog alone would pass even if the macOS backend was omitted.

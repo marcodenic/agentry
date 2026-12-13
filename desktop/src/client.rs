@@ -47,6 +47,7 @@ pub struct Job {
     pub id: String,
     pub project: String,
     pub title: String,
+    pub started: i64,
     pub status: String,
     pub update: String,
     #[serde(rename = "PromptID")]
