@@ -28,6 +28,7 @@ fn prompt_editor(text: &str) -> TextEdit {
 #[derive(Default)]
 struct State {
     icon: bool,
+    tour: bool,
     settings: bool,
     instructions: TextEdit,
     relay: bool,
@@ -419,6 +420,13 @@ fn main() {
         scenes: &[
             ("icon", |s| s.icon = true),
             ("board", fixture),
+            ("tour", |s| {
+                fixture(s);
+                s.tour = true;
+                for job in &s.jobs {
+                    s.motions.update(job);
+                }
+            }),
             ("approval", |s| {
                 fixture(s);
                 s.jobs.truncate(1);

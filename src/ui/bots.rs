@@ -4,7 +4,7 @@ use crate::{
     State,
     bot::{Colour, Look, Shape},
 };
-use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, row};
 
 pub(super) fn project(s: &State, t: Theme, i: usize, path: &str) -> El {
     let route = path.to_owned();
@@ -93,7 +93,14 @@ fn choice(
     }
 }
 
-pub(super) fn editor(s: &State, t: Theme, path: &str, look: Look, short: bool) -> El {
+pub(super) fn editor(
+    s: &State,
+    t: Theme,
+    path: &str,
+    look: Look,
+    short: bool,
+    clock: Option<&Cx<State>>,
+) -> El {
     let (gap, preview, shape_height, swatch_height) = if short {
         (5., 66., 34., 30.)
     } else {
@@ -104,7 +111,7 @@ pub(super) fn editor(s: &State, t: Theme, path: &str, look: Look, short: bool) -
         .gap(4.)
         .child(label("Workers", 12., 460., t.muted));
     for i in 0..3 {
-        family = family.child(look.worker(i).preview(if short { 20. } else { 24. }));
+        family = family.child(look.worker_face(clock, i, true, if short { 20. } else { 24. }));
     }
     let automatic = s.bots.automatic(path);
     let mut panel = col()
@@ -121,7 +128,7 @@ pub(super) fn editor(s: &State, t: Theme, path: &str, look: Look, short: bool) -
                 .center_y()
                 .w_full()
                 .gap(12.)
-                .child(look.preview(preview))
+                .child(look.portrait(clock, 3, preview))
                 .child(
                     col()
                         .grow(1.)

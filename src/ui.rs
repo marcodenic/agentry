@@ -467,8 +467,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let full = s.desktop.full();
-    // Freeze each activity at a readable pose in previews and with Reduce Motion.
-    let clock = (s.sender.is_some() && s.connected && !cx.system_reduced_motion()).then_some(&*cx);
+    // Only the tour advances sample jobs. Screenshots keep their readable still poses.
+    let clock = ((s.sender.is_some() || s.tour) && s.connected && !cx.system_reduced_motion())
+        .then_some(&*cx);
     let t = Theme::new(full || cx.system_dark());
     let mut root = col()
         .w_full()
@@ -518,6 +519,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             path,
             *look,
             cx.window_size().1 < 540.,
+            clock.filter(|_| s.tour),
         ));
     } else if selected.is_some() || s.settings || s.picker || s.archive {
         top = top

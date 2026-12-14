@@ -16,6 +16,6 @@ for scene in pair bot-editor; do
   "$app" --scene "$scene" --snap "$media/$scene.png" --at 0.5 --scale 2
 done
 "$app" --scene ambient --size 1280x800 --scale 1 --at 0.5 --snap "$media/ambient.png"
-"$app" --scene board --script scripts/tour.json --pointer --video "$AGENTRY_DATA/tour.mp4" \
+"$app" --scene tour --realtime --script scripts/tour.json --pointer --video "$AGENTRY_DATA/tour.mp4" \
   --duration 19 --fps 30 --scale 2 --crf 16 --size 490x760
 mv "$AGENTRY_DATA/tour.mp4" "$media/tour.mp4"

@@ -66,7 +66,6 @@ impl Activity {
             Self::Starting => ease((t - 0.85) / 0.32),
             Self::Thinking => 1. - window(t % 9., 7.1, 9., 0.34),
             Self::Searching => window(t % 5., 1.25, 5., 0.28),
-            Self::Delegating => 1. - window(t % 3.8, 2.3, 3.8, 0.3),
             _ => 1.,
         }
     }
@@ -220,17 +219,21 @@ impl Look {
         active: bool,
         size: f32,
     ) -> El {
-        let child = self.worker(index);
-        // At this scale, keep the family silhouette and nod independently.
-        let pose = if let Some(cx) = clock.filter(|_| active) {
+        self.worker(index)
+            .portrait(clock.filter(|_| active), index, size)
+    }
+
+    // Stagger the glances of bots shown together.
+    pub fn portrait(self, clock: Option<&Cx<State>>, index: usize, size: f32) -> El {
+        let pose = if let Some(cx) = clock {
             let tick = cx.unix_ms().div_euclid(100);
             cx.wake_at_unix((tick + 1) * 100);
             let ms = (tick * 100 + index as i64 * 1400).rem_euclid(4400) as u64;
-            Pose::new(Activity::Listening, ms, 0., false)
+            Pose::new(Activity::Listening, ms, 0., size > 84.)
         } else {
-            Pose::new(Activity::Idle, 0, 0., false)
+            return self.preview(size);
         };
-        pose.display(child, size)
+        pose.display(self, size)
     }
 }
 
@@ -366,16 +369,13 @@ impl Pose {
                 radius += 0.015 * a.sin();
             }
             Delegating => {
-                let p = t % 3.8;
+                // Grow the satellites in place as the face folds. Only the angle changes.
+                let phase = (self.ms % 2500) as f32 / 2500.;
+                let size = 0.1 * ease((f - 0.55) / 0.45);
                 for i in 0..5 {
-                    let u = (p - 0.13 * i as f32) / 1.64;
-                    let theta = TAU * (i as f32 / 5. + 0.58 * u);
-                    let r = 0.82 * (1. - ease(u));
-                    let k = window(u, 0., 1., 0.19) * f;
-                    c.ball((r * theta.cos(), r * theta.sin()), 0.1 * k, 0.66 + 0.33 * k);
+                    let (sin, cos) = (TAU * (phase + i as f32 / 5.)).sin_cos();
+                    c.ball((0.64 * sin, -0.64 * cos), size, 1.);
                 }
-                face.tilt = -0.14 * (3. * t).sin();
-                face.blink = window(p, 3.03, 3.25, 0.09);
             }
             Replying => {
                 for i in -2..=2 {
@@ -541,6 +541,30 @@ mod tests {
             assert_eq!(eyes(&dots), 0);
             assert_eq!(eyes(&reply), 0);
             assert!(eyes(&render(Activity::Thinking, 7700)) > 0);
+        }
+    }
+
+    #[test]
+    fn delegation_keeps_five_satellites_on_a_circle() {
+        for large in [false, true] {
+            // Sample the full rotation, including the old spiral's collapse and reset.
+            for ms in (300..=4100).step_by(100) {
+                let img = Pose::new(Activity::Delegating, ms, 0., large).render();
+                let side = img.size().0 as usize;
+                let mid = side as f32 / 2.;
+                let rgba = img.rgba();
+                let opaque = |x: f32, y: f32| {
+                    let pixel = |v| (mid * (1. + v)) as usize;
+                    rgba[4 * (pixel(y) * side + pixel(x)) + 3] > 0
+                };
+                assert!(opaque(0., 0.));
+                for i in 0..5 {
+                    let angle = TAU * (ms as f32 / 2500. + i as f32 / 5.);
+                    let (x, y) = (angle.sin(), -angle.cos());
+                    assert!(opaque(0.64 * x, 0.64 * y), "missing dot {i} at {ms} ms");
+                    assert!(!opaque(0.42 * x, 0.42 * y), "dot crossed the gap");
+                }
+            }
         }
     }
 
