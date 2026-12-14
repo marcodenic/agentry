@@ -2,7 +2,7 @@
 
 Keep an eye on coding jobs across projects from a floating panel. Press **⌘⇧Space** to see who needs an answer, what’s running, and which changes are ready to review.
 
-**[Download Agentry for Mac ↓](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/Agentry-mac-arm64.dmg)** · Apple Silicon · Free alpha · [First-launch help](#if-macos-blocks-the-first-launch)
+**[Download Agentry for Mac ↓](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.4/Agentry-mac-arm64.dmg)** · Apple Silicon · Free alpha · [First-launch help](#if-macos-blocks-the-first-launch)
 
 <p align="center">
   <a href="docs/media/tour.mp4"><img src="docs/media/board.png" width="470" alt="Agentry showing one project waiting for an answer, another testing, a third delegating to two workers, and a fourth project ready for review"></a>
@@ -18,7 +18,9 @@ Codex leads each job as **Agent 0**. It can bring in Claude Code workers to inve
 
 ## Install the Mac preview
 
-1. Download [Agentry-mac-arm64.dmg](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/Agentry-mac-arm64.dmg) on an Apple Silicon Mac. No compiler or developer tools are needed to install Agentry.
+If you’re upgrading, let active jobs finish, quit Agentry from the menu bar and wait about a minute for the service to exit.
+
+1. Download [Agentry-mac-arm64.dmg](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.4/Agentry-mac-arm64.dmg) on an Apple Silicon Mac. No compiler or developer tools are needed to install Agentry.
 2. Open the DMG, drag **Agentry** into **Applications**, then eject the disk image.
 3. Open **Agentry** from Applications. Click the purple bot in the Dock, press **⌘⇧Space**, or choose **Show Agentry** from the menu bar to reopen the panel. For menu bar only, turn off **Settings → Show in Dock** and return to the board to save.
 
@@ -28,7 +30,7 @@ Agentry uses your existing tools. Install and sign in to **Codex** for Agent 0 a
 
 This free preview is locally signed. It has no Apple Developer ID signature or Apple notarisation, so macOS may say it can’t verify the developer.
 
-**Check the download first.** Use only the [official preview](https://github.com/marcodenic/agentry/releases/tag/mac-v0.1.0-alpha.3). In Terminal, run this command and compare the result with [SHA256SUMS](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.3/SHA256SUMS) from the same release.
+**Check the download first.** Use only the [official preview](https://github.com/marcodenic/agentry/releases/tag/mac-v0.1.0-alpha.4). In Terminal, run this command and compare the result with [SHA256SUMS](https://github.com/marcodenic/agentry/releases/download/mac-v0.1.0-alpha.4/SHA256SUMS) from the same release.
 
 ```sh
 shasum -a 256 "$HOME/Downloads/Agentry-mac-arm64.dmg"
@@ -52,7 +54,9 @@ This bypasses the downloaded-app check for that copy. Gatekeeper stays enabled f
 1. Drop a trusted project folder onto the board or click **Choose a project folder…**.
 2. Give Agent 0 a specific task. For example, “Trace how this project saves window size. Show me where it resets and suggest a test. Leave the files unchanged.”
 3. Press **Enter**. Return to the board while the job runs. Select another folder to start a separate job.
-4. Open **Needs you** to answer a question. For **Approval**, read the request on the board and choose **Allow once** or **Deny**. When a job reaches **Review**, inspect the diff and test results before choosing **Mark done**. A result can arrive even if checks failed.
+4. Open **Needs you** to answer a question. For **Approval**, read the request on the board and choose **Allow once** or **Deny**. When offered, **Allow for session** covers matching requests until the current turn ends. When a job reaches **Review**, inspect the diff and test results before choosing **Mark done**. A result can arrive even if checks failed.
+
+In **Settings → [Approval mode](docs/guide.md#approval-mode)**, the default **Approve for me** lets Codex review eligible requests while the sandbox stays on. Choose **Ask me** to review them yourself. **Full access** lets Agent 0 run commands, use the network and change files outside the project without asking. It requires confirmation and applies across projects until you change it. Fable spending still requires your approval.
 
 To change how Agent 0 works or delegates, edit the [AGENTRY.md instructions](engine/AGENTRY.md) in **Settings** (⌘,). Return to the board to save your changes.
 

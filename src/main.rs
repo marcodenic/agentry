@@ -25,8 +25,20 @@ fn prompt_editor(text: &str) -> TextEdit {
     editor
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ApprovalMode {
+    Ask,
+    #[default]
+    Auto,
+    Full,
+}
+
 #[derive(Default)]
 struct State {
+    approval_mode: ApprovalMode,
+    confirm_full: bool,
+    legacy_service: bool,
     icon: bool,
     tour: bool,
     settings: bool,
@@ -66,6 +78,7 @@ impl State {
     }
     fn from_preferences(p: &Value) -> Self {
         let mut s = Self {
+            approval_mode: serde_json::from_value(p["approval_mode"].clone()).unwrap_or_default(),
             instructions: prompt_editor(p["instructions"].as_str().unwrap_or_default()),
             project: p["project"].as_str().unwrap_or_default().to_owned(),
             show_in_dock: p["show_in_dock"].as_bool().unwrap_or(true),
@@ -81,6 +94,7 @@ impl State {
         let custom = self.instructions.text.trim();
         json!({
             "instructions": (!custom.is_empty() && custom!=DEFAULT_PROMPT.trim()).then_some(&self.instructions.text),
+            "approval_mode": self.approval_mode,
             "show_in_dock": self.show_in_dock,
             "idle": self.idle,
             "project": self.project,
@@ -130,6 +144,7 @@ impl State {
     fn back(&mut self) {
         if self.settings {
             self.settings = false;
+            self.confirm_full = false;
             if self.instructions.text.trim().is_empty() {
                 self.instructions = prompt_editor("");
             }
@@ -229,6 +244,11 @@ impl State {
         if matches!(action, "new" | "send" | "retry")
             && !(action == "send" && self.current().is_some_and(Job::active))
         {
+            if self.legacy_service {
+                self.issue = "Older service running. Finish active jobs, quit Agentry, wait a minute and reopen it to use approval modes.".into();
+                return;
+            }
+            request["ApprovalMode"] = json!(self.approval_mode);
             request["Instructions"] = json!(self.instructions.text.trim());
         }
         if action == "new" {
@@ -355,6 +375,14 @@ fn fixture(s: &mut State) {
         });
     }
     s.bots.register(&s.projects);
+    let demo = s.projects[2].clone();
+    s.bots.set(
+        demo.clone(),
+        bot::Look {
+            colour: bot::Colour::Blue,
+            ..s.bots.get(&demo)
+        },
+    );
     s.project = s.projects[0].clone()
 }
 fn live_fixture(s: &mut State, writing: bool) {
@@ -436,6 +464,7 @@ fn main() {
                 j.title = "Check the video export".into();
                 j.status = "Approval".into();
                 j.prompt = "preview".into();
+                j.session_allowed = true;
                 j.question = "swift test --filter VideoExportTests\nAllow the test runner to write to the local build cache?".into();
                 j.update = j.question.clone();
             }),
@@ -589,6 +618,81 @@ mod tests {
         rt.frame(0.05);
     }
     #[test]
+    fn full_access_requires_confirmation_even_on_a_narrow_panel() {
+        for prefs in [json!({}), json!({"approval_mode":"invalid"})] {
+            assert_eq!(
+                State::from_preferences(&prefs).approval_mode,
+                ApprovalMode::Auto
+            );
+        }
+        let mut rt = panel();
+        rt.set_viewport((360., 420.), 2.);
+        rt.frame(0.05);
+        press(&mut rt, "settings");
+        press(&mut rt, "mode-full");
+        assert_eq!(rt.state.preferences()["approval_mode"], "auto");
+        press(&mut rt, "cancel-full");
+        assert!(rt.find("confirm-full").is_none());
+        press(&mut rt, "mode-full");
+        press(&mut rt, "confirm-full");
+        assert_eq!(
+            State::from_preferences(&rt.state.preferences()).approval_mode,
+            ApprovalMode::Full
+        );
+        press(&mut rt, "mode-ask");
+        assert_eq!(rt.state.preferences()["approval_mode"], "ask");
+        press(&mut rt, "mode-auto");
+        assert_eq!(rt.state.preferences()["approval_mode"], "auto");
+    }
+
+    #[test]
+    fn mode_applies_to_fresh_turns_and_never_changes_a_running_turn() {
+        let mut rt = panel();
+        let (send, rx) = std::sync::mpsc::channel();
+        rt.state.sender = Some(send);
+        rt.update(|s, _| s.approval_mode = ApprovalMode::Full);
+        rt.frame(0.05);
+        assert!(rt.find("full-access-warning").is_some());
+        for action in ["new", "send", "retry"] {
+            rt.state.send(action);
+            assert_eq!(rx.try_recv().unwrap()["ApprovalMode"], "full");
+            rt.state.pending = None;
+        }
+        press(&mut rt, "job-1");
+        assert!(rt.find("full-access-warning").is_none());
+        rt.state.send("send");
+        let steer = rx.try_recv().unwrap();
+        assert!(steer.get("ApprovalMode").is_none() && steer.get("Instructions").is_none());
+        rt.state.pending = None;
+        rt.update(|s, _| {
+            s.approval_mode = ApprovalMode::Ask;
+            s.jobs[1].approval_mode = "full".into();
+        });
+        rt.frame(0.05);
+        assert!(rt.find("full-access-warning").is_some());
+    }
+
+    #[test]
+    fn old_service_cannot_silently_ignore_mode() {
+        let mut s = State::default();
+        let (send, rx) = std::sync::mpsc::channel();
+        s.sender = Some(send);
+        client::apply(&mut s, None, Ok(client::Snapshot::default()));
+        s.send("new");
+        assert!(s.issue.contains("Older service") && rx.try_recv().is_err());
+        client::apply(
+            &mut s,
+            None,
+            Ok(client::Snapshot {
+                approval_modes: true,
+                ..Default::default()
+            }),
+        );
+        s.send("new");
+        assert_eq!(rx.try_recv().unwrap()["ApprovalMode"], "auto");
+    }
+
+    #[test]
     fn dock_defaults_on_and_remembers_both_choices() {
         let s = State::from_preferences(&json!({"privacy":true}));
         assert!(s.show_in_dock);
@@ -701,7 +805,8 @@ mod tests {
     }
 
     fn reply(rt: &mut Runtime<State>, request: Option<&Value>, data: Value) {
-        let snapshot = serde_json::from_value(data).unwrap();
+        let mut snapshot: client::Snapshot = serde_json::from_value(data).unwrap();
+        snapshot.approval_modes = true;
         rt.update(|s, _| {
             client::apply(s, request, Ok(snapshot));
         });
@@ -949,13 +1054,18 @@ mod tests {
     }
     #[test]
     fn decisions_are_bound_to_the_request_and_never_include_a_draft() {
-        for action in ["allow", "deny"] {
+        for action in ["allow", "allow-session", "deny"] {
             let mut rt = panel();
             rt.state.jobs[0].status = "Approval".into();
             rt.state.jobs[0].prompt = "once".into();
+            rt.state.jobs[0].session_allowed = action == "allow-session";
             let (send, rx) = std::sync::mpsc::channel();
             rt.state.sender = Some(send);
             press(&mut rt, "job-0");
+            assert_eq!(
+                rt.find("allow-session").is_some(),
+                action == "allow-session"
+            );
             rt.state.editor = TextEdit::new("private draft");
             rt.state.image = "private.png".into();
             press(&mut rt, action);
@@ -1036,13 +1146,14 @@ mod tests {
 
     #[test]
     fn approval_on_board_is_bound_to_one_request_and_keeps_the_board_draft() {
-        for action in ["allow", "deny"] {
+        for action in ["allow", "allow-session", "deny"] {
             let mut s = State::default();
             fixture(&mut s);
             s.jobs.truncate(2);
             for job in &mut s.jobs {
                 job.status = "Approval".into();
                 job.prompt = format!("pending{}", job.id);
+                job.session_allowed = action == "allow-session";
                 job.question =
                     "Run checks?\nThis explanation should wrap even in a very narrow panel.".into();
             }
@@ -1054,6 +1165,10 @@ mod tests {
             rt.set_viewport((555., 1070.), 2.);
             rt.frame(0.05);
             let key = format!("{action}-1-pending1");
+            assert_eq!(
+                rt.find("allow-session-1-pending1").is_some(),
+                action == "allow-session"
+            );
             assert!(rt.find("question-1").is_some());
             press(&mut rt, &key);
             let got = rx.try_recv().unwrap();

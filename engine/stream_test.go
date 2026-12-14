@@ -167,7 +167,7 @@ send(id=1,result={})
 assert read()['method']=='initialized'
 start=read()
 assert start['method']=='thread/start' and start['params']['ephemeral']
-send(id=2,result={'thread':{'id':'job','ephemeral':True}})
+send(id=2,result={"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},'thread':{'id':'job','ephemeral':True}})
 turn=read()
 outcome=turn['params']['input'][0]['text']
 send(id=turn['id'],result={'turn':{'id':'t'}})

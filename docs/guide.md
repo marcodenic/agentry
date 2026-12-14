@@ -24,7 +24,7 @@ Attach a PNG, JPEG, or WebP with **+** or drop it onto the window. Agentry refer
 
 Open a job to follow the reply as it arrives. Scroll up to read earlier messages, then return to the bottom to resume following. Switching jobs keeps each draft separate.
 
-- **Needs you** means Agent 0 has a question. **Approval** shows the full request on the board. Read it, then choose **Allow once** or **Deny** under that job. The decision applies only to that request. Your draft and attachment stay in the editor. You can still open the job to see its history. Fullscreen stays read-only.
+- **Needs you** means Agent 0 has a question. **Approval** shows the full request on the board. Choose **Allow once** or **Deny** under that job. When Codex offers **Allow for session**, you can also let it reuse the approval for matching requests during this turn. The approval expires when the turn ends, even if you follow up in the same job. Your draft and attachment stay in the editor. You can still open the job to see its history. Fullscreen stays read-only.
 - **Delegating** means Claude Code is working on part of the task. You can type a follow-up now. Agentry waits for the worker to hand back its result before sending it.
 - **Review** means Agent 0 returned a result. Check the files and test output before choosing **Mark done**. Continue the conversation if something needs another pass.
 
@@ -38,7 +38,7 @@ In the folder menu, choose **Bot…** beside a project. **Save** changes the bot
 
 <img src="media/bot-editor.png" width="400" alt="Project bot editor with a purple circle, worker previews, shape choices and colour swatches">
 
-A sweeping gaze means search, a pencil means edits, and an arc means checks. Orbiting dots signal delegation. Pulsing dots signal a streaming reply. Reduce Motion holds each activity in a still pose.
+A sweeping gaze and expanding rings indicate search. The pen draws while files are being edited. A filling arc indicates checks in progress. Five dots orbit the centre during delegation and sometimes while Agent 0 is thinking. A row of pulsing dots means a reply is streaming. A red exclamation mark indicates a failed job or worker. Reduce Motion holds each activity in a still pose.
 
 ## Fullscreen
 
@@ -62,7 +62,19 @@ Agent 0 uses your configured Codex default. For delegated work it can choose the
 
 Editing the prompt guides delegation. It cannot change your provider access or pin Agent 0 to a specific model. Older jobs can retain their model choices. To switch to current defaults, start a new job. If Codex rejects a model before starting, check your Codex settings and use **Retry** to resend the original input.
 
-Codex runs with workspace write access and on-request approvals. Extra permission grants are denied. The lead can ask for a decision, delegate to one worker, or ask two or three workers to research in parallel. Research workers can read and search. Implementation workers can also edit and write automatically. Workers have a 30-minute timeout. The tool list excludes shell and delegation commands, but local configuration and hooks can still affect execution.
+### Approval mode
+
+Open **Settings** and choose an **Approval mode**. Go back to save. Your choice applies to new jobs, follow-ups and retries across all projects. Running turns keep their original permissions.
+
+- **Approve for me** is the default. Codex reviews eligible requests and may approve or deny them. The project sandbox stays on. Reviews can use extra tokens.
+- **Ask me** keeps the project sandbox on and sends requests for more access to the board.
+- **Full access** turns off the Codex sandbox and command approval prompts for Agent 0. It can run commands, use the network and change files outside the project. Enable this only for trusted work. Agentry asks you to confirm and shows **FULL ACCESS** in the composer until you switch modes.
+
+Questions and Fable spending approvals still need you in every mode. Agentry declines separate permission grant requests. Editing **AGENTRY.md** cannot change the approval mode. If Codex cannot confirm the requested mode, Agentry stops before starting the turn.
+
+### Workers
+
+Agent 0 can delegate to one worker or ask two or three workers to research in parallel. Research workers can read and search. Implementation workers can also edit and write automatically. Workers have a 30-minute timeout. The tool list excludes shell and delegation commands, but local configuration and hooks can still affect execution.
 
 Agentry allows up to four active jobs and one per overlapping checkout. Other programs can still write to the same files. The lead is instructed to stay on the current branch. There is no automatic commit or push step.
 

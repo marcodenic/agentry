@@ -63,9 +63,10 @@ impl Activity {
     fn folded(self, t: f32) -> f32 {
         match self {
             Self::Idle | Self::Listening | Self::Review => 0.,
-            Self::Starting => ease((t - 0.85) / 0.32),
-            Self::Thinking => 1. - window(t % 9., 7.1, 9., 0.34),
-            Self::Searching => window(t % 5., 1.25, 5., 0.28),
+            Self::Starting => ease((t - 1.2) / 0.3),
+            Self::Thinking => 1. - window(t % 12., 8., 12., 0.34),
+            Self::Searching => window(t % 12., 4., 8., 0.28),
+            Self::Progress => 1. - window(t % 4., 2.5, 4., 0.25),
             _ => 1.,
         }
     }
@@ -84,9 +85,9 @@ impl Activity {
             Self::Idle => 0,
             Self::Review => 1450,
             Self::Starting => 500,
-            Self::Searching => 2240,
+            Self::Searching => 5240,
             Self::Writing => 1280,
-            Self::Delegating => 650,
+            Self::Delegating => 1010,
             Self::Failed => 1500,
             _ => 900,
         }
@@ -152,7 +153,9 @@ impl Motions {
                 };
                 cx.wake_at_unix(now - now.rem_euclid(50) + wait);
                 Pose::new(Activity::Idle, ms as u64, 0., large)
-            } else if activity == Activity::Failed && elapsed >= 1100 {
+            } else if activity == Activity::Failed && elapsed % 2200 >= 800 {
+                // Keep the alert visible, sleeping between brief shakes.
+                cx.wake_at_unix(now + (2200 - elapsed % 2200) as i64);
                 Pose::new(activity, activity.still(), 1., large)
             } else {
                 let step = if activity == Activity::Listening {
@@ -210,6 +213,10 @@ pub(crate) fn dock_icon() -> El {
 impl Look {
     pub fn preview(self, size: f32) -> El {
         Pose::new(Activity::Idle, 0, 0., size > 84.).display(self, size)
+    }
+
+    pub fn alert(self, size: f32) -> El {
+        Pose::new(Activity::Failed, Activity::Failed.still(), 1., size > 84.).display(self, size)
     }
 
     pub fn worker_face(
@@ -295,7 +302,6 @@ impl Pose {
         let mut face = Head::default();
         let mut center = (0., 0.);
         let mut radius = 0.215;
-        let mut front = [((0., 0.), 0., 0.); 5];
         match self.activity {
             Idle => {
                 let look = window(t, 3.25, 5.75, 0.4);
@@ -305,142 +311,108 @@ impl Pose {
                 face.lift = 0.025 * look;
             }
             Starting if t < 1.2 => {
-                face.lift = 0.085 * (PI * ease(t / 0.74)).sin();
-                face.squash = 0.055 * (TAU * t / 0.66).cos() * (1. - ease(t / 0.8));
-                face.blink = 1. - ease(t / 0.32);
+                face.blink = 1. - ease((t - 0.42) / 0.16);
+                let burst = ease((t - 0.45) / 0.75);
+                face.lift = 0.065 * (PI * burst).sin();
                 for i in 0..10 {
                     let a = TAU * i as f32 / 10.;
-                    let r = 0.42 + 0.55 * ease(t / 0.62);
-                    c.ball((r * a.cos(), r * a.sin()), 0.06, 1. - ease(t / 0.94));
+                    let r = 0.64 + 0.30 * burst;
+                    c.ball((r * a.cos(), r * a.sin()), 0.055, (PI * burst).sin());
                 }
             }
-            Starting | Thinking if t % 9. < 3.2 => {
-                // Three separate balls pass a wave from left to right.
-                let spread = f * window(t % 9., 0., 3.2, 0.29);
+            Starting | Thinking if t % 12. < 4. => {
+                let spread = f * (1. - ease((t % 12. - 3.73) / 0.27));
                 for i in -1..=1 {
                     let x = i as f32;
-                    let wave = (TAU * t / 1.4 - x * 1.28).sin() * spread;
+                    let beat = (t / 1.4 - x / 3.).rem_euclid(1.);
+                    let peak = (-22. * beat.min(1. - beat).powi(2)).exp();
+                    let y = -0.09 * peak * spread;
+                    let r = 0.18 + 0.045 * peak;
                     if i == 0 {
-                        center.1 = -0.14 * wave;
-                        radius += 0.015 * wave;
+                        center.1 = y;
+                        radius = r;
                     } else {
-                        c.ball(
-                            (x * 0.55 * spread, -0.14 * wave),
-                            (0.17 + 0.021 * wave) * spread,
-                            0.84 + 0.16 * wave,
-                        );
+                        c.ball((x * 0.59 * spread, y), r * spread, 0.5 + 0.5 * peak);
                     }
                 }
             }
             Starting | Thinking => {
-                // A tilted orbit. Draw rear satellites before the core so
-                // the nearer, brighter ones can pass in front of it.
-                let p = t % 9.;
-                let amount = window(p, 3.2, 7.25, 0.31) * f;
-                for (i, near) in front.iter_mut().enumerate() {
-                    let a = TAU * (t / 2.2 + i as f32 / 5.);
-                    let (z, x) = a.sin_cos();
-                    let position = (0.64 * x * amount, (0.24 * z - 0.15 * x) * amount);
-                    let r = (0.09 + 0.036 * z) * amount;
-                    let light = 0.78 + 0.22 * z;
-                    if z < 0. {
-                        c.ball(position, r, light)
-                    } else {
-                        *near = (position, r, light)
-                    }
-                }
-                face.blink = window(p, 7.95, 8.19, 0.1);
-                face.gaze = (0., 0.13);
-                face.tilt = 0.095 * (2.8 * t).sin();
+                let p = t % 12.;
+                orbit(&mut c, t, window(p, 4., 8., 0.25) * f);
+                face.blink = window(p, 9.6, 9.85, 0.1);
+                face.gaze = (0.12, -0.13);
+                face.tilt = 0.17 + 0.1 * (1.6 * t).sin();
             }
             Searching => {
-                let x = (TAU * t / 2.5).sin();
+                let x = (1.3 * t).sin();
                 face.gaze = (0.32 * x, -0.06);
                 face.tilt = 0.16 * x;
                 for i in 0..3 {
-                    let phase = (t / 2. + i as f32 / 3.).fract();
+                    let phase = (t / 1.3 + i as f32 / 3.).fract();
                     c.ring((0., 0.), 0.2 + 0.72 * phase, 0., 1., (1. - phase) * f);
                 }
             }
             Progress => {
-                let a = TAU * t / 2.5;
-                c.ring((0., 0.), 0.56, 0., 1., 0.33 * f);
-                c.ring((0., 0.), 0.56, a - PI / 2., 0.39 - 0.205 * a.cos(), f);
-                radius += 0.015 * a.sin();
-            }
-            Delegating => {
-                // Grow the satellites in place as the face folds. Only the angle changes.
-                let phase = (self.ms % 2500) as f32 / 2500.;
-                let size = 0.1 * ease((f - 0.55) / 0.45);
-                for i in 0..5 {
-                    let (sin, cos) = (TAU * (phase + i as f32 / 5.)).sin_cos();
-                    c.ball((0.64 * sin, -0.64 * cos), size, 1.);
+                let p = t % 4.;
+                let sweep = (p / 2.125).min(1.);
+                c.ring((0., 0.), 0.68, 0., 1., 0.16 * f);
+                if sweep > 0. {
+                    c.ring((0., 0.), 0.68, -PI / 2., sweep, f);
                 }
+                face.blink = window(p, 3., 3.26, 0.12);
             }
+            Delegating => orbit(&mut c, t, ease((f - 0.55) / 0.45)),
             Replying => {
+                // A changing envelope drives matching pairs outwards from the speaker.
+                let level = 0.48 + 0.30 * (t * 1.3).cos() + 0.22 * (t * 3.4).sin();
                 for i in -2..=2 {
                     let x = i as f32;
-                    let pulse = 0.5 + 0.5 * (TAU * t / 0.74 - 1.3 * x).sin();
+                    let pulse = level * (0.55 + 0.45 * (t * 12. - x.abs() * 1.05).sin());
+                    let y = -0.055 * pulse;
+                    let r = 0.073 + 0.09 * pulse;
                     if i == 0 {
-                        radius = 0.16 + 0.07 * pulse;
+                        center.1 = y;
+                        radius = r;
                     } else {
-                        c.ball(
-                            (0.39 * x * f, 0.),
-                            (0.064 + 0.081 * pulse) * f,
-                            0.75 + 0.25 * pulse,
-                        );
+                        c.ball((0.4 * x * f, y * f), r * f, 1.);
                     }
                 }
             }
             Writing => {
-                let p = (t / 2.5).fract();
-                let u = ease(p / 0.72);
-                let lift = ease((p - 0.72) / 0.28);
-                let point = |x: f32| (-0.68 + 1.14 * x, 0.44 + 0.075 * (x * TAU * 2.35).sin());
-                for i in 0..=(u * 32.) as usize {
-                    let (x, y) = point(i as f32 / 32.);
-                    c.ball((x, y), 0.035, (1. - lift) * f);
-                }
-                let (x, y) = point(u);
-                center = (
-                    x + 0.045 - 1.14 * lift,
-                    y - 0.13 - 0.37 * (PI * lift).sin() - (y - 0.44) * lift,
-                );
-                radius = 0.148;
-                let (x, y) = (center.0 * f, center.1 * f);
-                if f > 0.04 {
-                    c.stroke(
-                        (x + 0.035 * f, y - 0.1 * f),
-                        (x + 0.275 * f, y - 0.76 * f),
-                        0.12 * f,
-                    );
+                center = pen(&mut c, t, f);
+                radius = 0.14;
+                if f >= 1. {
+                    // The drawn nib replaces the folded bead.
+                    return c.finish();
                 }
             }
             Running => {
                 let p = (t / 1.5).fract();
-                let path = |x: f32| (0.61 * x, -0.49 * x - 0.13 * (PI * x).sin());
-                for i in 0..6 {
-                    let u = (p - 0.04 * i as f32) / 0.67;
-                    if (0.0..1.).contains(&u) {
-                        c.ball(
-                            path(ease(u)),
-                            (0.086 - 0.012 * i as f32) * f,
-                            1. - i as f32 * 0.11,
-                        );
-                    }
+                for (delay, size, opacity) in [(0.18, 0.10, 1.), (0.26, 0.05, 0.33)] {
+                    let u = ((p - delay) / 0.55).clamp(0., 1.);
+                    let distance = u.powf(2.6);
+                    c.ball(
+                        (0.76 * distance, -0.64 * distance),
+                        size * (1. - 0.55 * distance) * f,
+                        opacity * (1. - distance * distance) * f,
+                    );
                 }
-                let ripple = ease((p - 0.57) / 0.43);
-                c.ring(
-                    path(1.),
-                    0.1 + 0.2 * ripple,
-                    0.,
-                    1.,
-                    f * window(p, 0.56, 1., 0.16),
-                );
+                let ripple = ((p - 0.18) / 0.3).clamp(0., 1.);
+                if ripple > 0. {
+                    c.ring(
+                        (0., 0.),
+                        0.22 + 0.33 * ease(ripple),
+                        0.,
+                        1.,
+                        f * (1. - ripple),
+                    );
+                }
             }
             Listening => {
                 face.gaze = (0.09, -0.095 + 0.036 * (3.5 * t).sin());
-                face.tilt = 0.17 + 0.044 * (2.4 * t).sin();
+                let nod = window(t % 2.6, 1.8, 2.18, 0.19);
+                face.lift = 0.018 - 0.04 * nod;
+                face.tilt = 0.14 + 0.025 * (0.5 * t).sin() + 0.035 * nod;
                 face.blink = window(t % 4.4, 3.4, 3.7, 0.14);
             }
             Review => {
@@ -451,18 +423,65 @@ impl Pose {
                 face.blink = window(t, 0.89, 1.14, 0.1);
             }
             Failed => {
-                let tilt = 0.19 * (t * 19.).sin() * (1. - ease(t / 1.1));
-                center = (-tilt * 0.48, 0.47);
-                radius = 0.165;
-                c.stroke((-tilt * 0.14, 0.12), (tilt * 0.55, -0.55), 0.115);
+                let beat = t % 2.2;
+                let shake = (42. * beat).sin() * (-5.5 * beat).exp();
+                center = (0., 0.55);
+                radius = 0.13;
+                if f > 0.05 {
+                    c.stroke(
+                        (0.043 * shake, -0.63 * f),
+                        (-0.01 * shake, 0.13 * f),
+                        0.145 * f,
+                        0.082 * f,
+                    );
+                }
             }
         }
         c.head(face, f, center, radius);
-        for (pos, r, intensity) in front {
-            c.ball(pos, r, intensity);
-        }
         c.finish()
     }
+}
+
+// A horizontal orbit viewed almost edge-on. The upper arc is closest.
+// Draw the hub last so the lower dots disappear behind it.
+fn orbit(canvas: &mut Canvas, seconds: f32, amount: f32) {
+    for i in 0..5 {
+        let angle = 1.7 * seconds + i as f32 * TAU / 5.;
+        let (x, depth) = angle.sin_cos();
+        let position = (0.59 * x, -0.248 * depth);
+        let radius = 0.068 * (1. + depth.max(0.));
+        let brightness = ((depth + 0.4) / 0.6).clamp(0.18, 1.);
+        canvas.ball(position, radius * amount, brightness * amount);
+    }
+}
+
+// The pen writes for 1.7 seconds then lifts clear of the page and returns.
+// Use one curve for both the nib and its trail so the two always meet.
+fn pen(canvas: &mut Canvas, seconds: f32, fold: f32) -> (f32, f32) {
+    let t = seconds % 2.5;
+    let lift = ease((t - 1.7) / 0.8);
+    let stroke = |u: f32| {
+        let wave = (24. * u).sin() * window(u, 0., 1., 0.08);
+        (-0.47 + 1.02 * ease(u), 0.39 + 0.028 * wave)
+    };
+    let u = (t / 1.7).min(1.);
+    let (x, y) = stroke(u);
+    let tip = (x - 1.02 * lift, y - 0.18 * (PI * lift).sin());
+    if fold > 0.6 {
+        let erase = ((t - 1.7) / 0.55).clamp(0., 1.);
+        for n in 0..=48 {
+            let v = erase + (u - erase) * n as f32 / 48.;
+            canvas.ball(stroke(v), 0.029 * fold, (1. - erase) * fold);
+        }
+    }
+    let angle = (17. - 2. * (PI * lift).sin()).to_radians();
+    let (dx, dy) = angle.sin_cos();
+    let axis = |d: f32| (tip.0 + d * dx, tip.1 - d * dy);
+    if fold > 0.05 {
+        canvas.stroke(axis(0.51), axis(1.01), 0.135 * fold, 0.135 * fold);
+        canvas.stroke(axis(0.035), axis(0.195), 0.034 * fold, 0.144 * fold);
+    }
+    axis(0.195)
 }
 
 #[cfg(test)]
@@ -540,31 +559,78 @@ mod tests {
             assert!(eyes(&idle) > 0);
             assert_eq!(eyes(&dots), 0);
             assert_eq!(eyes(&reply), 0);
-            assert!(eyes(&render(Activity::Thinking, 7700)) > 0);
+            assert!(eyes(&render(Activity::Thinking, 9700)) > 0);
+        }
+    }
+
+    fn alpha(image: &Pixels, x: f32, y: f32) -> u8 {
+        let width = image.size().0 as usize;
+        let pixel = |v| ((1. + v) * width as f32 / 2.) as usize;
+        image.rgba()[4 * (pixel(y) * width + pixel(x)) + 3]
+    }
+
+    #[test]
+    fn orbit_has_a_bright_upper_arc_and_a_dim_lower_arc() {
+        for large in [false, true] {
+            for ms in (400..=4100).step_by(100) {
+                let img = Pose::new(Activity::Delegating, ms, 0., large).render();
+                assert_eq!(alpha(&img, 0., 0.), 255);
+                for i in 0..5 {
+                    let angle = ms as f32 * 0.0017 + i as f32 * TAU / 5.;
+                    let x = 0.59 * angle.sin();
+                    let y = -0.248 * angle.cos();
+                    let value = alpha(&img, x, y);
+                    assert!(value > 0, "missing satellite at {ms} ms");
+                    if y < -0.12 {
+                        assert_eq!(value, 255);
+                    } else if y > 0.12 {
+                        assert!(value < 90);
+                    }
+                }
+                assert_eq!(alpha(&img, 0., -0.5), 0);
+            }
+            for ms in [4500, 5200, 6600] {
+                let render = |activity| Pose::new(activity, ms, 0., large).render().rgba();
+                assert!(render(Activity::Thinking) == render(Activity::Delegating));
+            }
         }
     }
 
     #[test]
-    fn delegation_keeps_five_satellites_on_a_circle() {
+    fn failed_jobs_keep_a_tapered_stem_and_separate_dot() {
         for large in [false, true] {
-            // Sample the full rotation, including the old spiral's collapse and reset.
-            for ms in (300..=4100).step_by(100) {
-                let img = Pose::new(Activity::Delegating, ms, 0., large).render();
-                let side = img.size().0 as usize;
-                let mid = side as f32 / 2.;
-                let rgba = img.rgba();
-                let opaque = |x: f32, y: f32| {
-                    let pixel = |v| (mid * (1. + v)) as usize;
-                    rgba[4 * (pixel(y) * side + pixel(x)) + 3] > 0
-                };
-                assert!(opaque(0., 0.));
-                for i in 0..5 {
-                    let angle = TAU * (ms as f32 / 2500. + i as f32 / 5.);
-                    let (x, y) = (angle.sin(), -angle.cos());
-                    assert!(opaque(0.64 * x, 0.64 * y), "missing dot {i} at {ms} ms");
-                    assert!(!opaque(0.42 * x, 0.42 * y), "dot crossed the gap");
-                }
-            }
+            let img = Pose::new(Activity::from_status("Failed"), 1500, 0., large).render();
+            assert!(alpha(&img, 0.11, -0.55) > 0);
+            assert_eq!(alpha(&img, 0.11, 0.08), 0);
+            assert!(alpha(&img, 0., 0.08) > 0);
+            assert_eq!(alpha(&img, 0., 0.32), 0);
+            assert!(alpha(&img, 0., 0.55) > 0);
+        }
+    }
+
+    #[test]
+    fn pen_touches_ink_then_lifts_for_the_return() {
+        for large in [false, true] {
+            let frame = |ms| Pose::new(Activity::Writing, ms, 0., large).render();
+            let line = frame(1700);
+            assert!(alpha(&line, -0.47, 0.39) > 0);
+            assert!(alpha(&line, 0.55, 0.39) > 0);
+            let lifted = frame(2300);
+            assert_eq!(alpha(&lifted, -0.47, 0.39), 0);
+            assert_eq!(alpha(&lifted, 0.55, 0.39), 0);
+        }
+    }
+
+    #[test]
+    fn checks_fill_clockwise_from_the_top_before_the_face_returns() {
+        for large in [false, true] {
+            let frame = |ms| Pose::new(Activity::Progress, ms, 0., large).render();
+            let early = frame(700);
+            assert_eq!(alpha(&early, 0., -0.68), 255);
+            assert_eq!(alpha(&early, 0.68, 0.), 255);
+            assert!(alpha(&early, -0.68, 0.) < 80);
+            assert_eq!(alpha(&frame(2300), -0.68, 0.), 255);
+            assert!(alpha(&frame(3200), 0.45, 0.45) > 0);
         }
     }
 

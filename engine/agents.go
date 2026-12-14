@@ -62,12 +62,22 @@ func inputs(r Request) []obj {
 func toolResult(text string, ok bool) obj {
 	return obj{"success": ok, "contentItems": []obj{{"type": "inputText", "text": text}}}
 }
-func (b *board) ask(j *Job, live *run, approval bool, q string) (Request, error) {
+
+type promptKind int
+
+const (
+	questionPrompt promptKind = iota
+	oncePrompt
+	sessionPrompt
+)
+
+func (b *board) ask(j *Job, live *run, kind promptKind, q string) (Request, error) {
 	b.Lock()
 	j.Question = q
 	j.PromptID = uid()
 	j.Status = "Needs you"
-	if approval {
+	j.SessionAllowed = kind == sessionPrompt
+	if kind != questionPrompt {
 		j.Status = "Approval"
 	}
 	j.Update = shorten(q, 200)
@@ -92,9 +102,19 @@ func (b *board) handleRequest(j *Job, live *run, method string, p obj) (obj, err
 	switch method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		detail := fallback(str(p, "command"), "Allow edits in "+fallback(str(p, "grantRoot"), j.Project)+"?")
-		r, e := b.ask(j, live, true, strings.TrimSpace(detail+"\n"+str(p, "reason")))
+		kind := oncePrompt
+		// Only Codex can scope a reusable decision. Never infer it from command text.
+		for _, decision := range list(p, "availableDecisions") {
+			if decision == "acceptForSession" {
+				kind = sessionPrompt
+			}
+		}
+		r, e := b.ask(j, live, kind, strings.TrimSpace(detail+"\n"+str(p, "reason")))
 		if e != nil {
 			return nil, e
+		}
+		if r.Action == "allow-session" && kind == sessionPrompt {
+			return obj{"decision": "acceptForSession"}, nil
 		}
 		if r.Action == "allow" {
 			return obj{"decision": "accept"}, nil
@@ -114,7 +134,7 @@ func (b *board) handleRequest(j *Job, live *run, method string, p obj) (obj, err
 				option, _ := o.(obj)
 				msg += "\n• " + str(option, "label") + " — " + str(option, "description")
 			}
-			r, e := b.ask(j, live, false, msg)
+			r, e := b.ask(j, live, questionPrompt, msg)
 			if e != nil {
 				return nil, e
 			}
@@ -125,7 +145,7 @@ func (b *board) handleRequest(j *Job, live *run, method string, p obj) (obj, err
 		args := object(p, "arguments")
 		switch str(p, "tool") {
 		case "agentry_ask":
-			r, e := b.ask(j, live, false, str(args, "question"))
+			r, e := b.ask(j, live, questionPrompt, str(args, "question"))
 			return toolResult(r.Text, e == nil), e
 		case "agentry_research":
 			var briefs []string
@@ -337,7 +357,8 @@ func (b *board) lead(j *Job, live *run, r Request, prior []Event) (string, error
 				if e = enc.Encode(obj{"method": "initialized"}); e != nil {
 					return "", e
 				}
-				params := obj{"cwd": j.Project, "developerInstructions": instructions(r.Instructions), "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+				policy := policies[r.ApprovalMode]
+				params := obj{"cwd": j.Project, "developerInstructions": instructions(r.Instructions), "approvalPolicy": policy.approval, "sandbox": policy.sandbox, "approvalsReviewer": policy.reviewer}
 				if model := fallback(j.Lead, os.Getenv("AGENTRY_LEAD_MODEL")); model != "" {
 					params["model"] = model
 				}
@@ -351,6 +372,9 @@ func (b *board) lead(j *Job, live *run, r Request, prior []Event) (string, error
 				thread = str(started, "id")
 				if thread == "" || started["ephemeral"] != true {
 					return "", errors.New("Codex did not confirm a temporary session. Update the Codex CLI before sending.")
+				}
+				if !policies[r.ApprovalMode].confirmed(result) {
+					return "", errors.New("Codex did not confirm the requested approval mode. Check Settings and your Codex version or account policy before retrying.")
 				}
 				b.change(j, "Working", "Agent 0 · "+fallback(str(result, "model"), "Codex"), "")
 				if items := conversation(prior); len(items) > 0 {

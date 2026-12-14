@@ -1,7 +1,7 @@
 mod board;
 mod bots;
 mod header;
-use super::{State, bot::Look, client::Job};
+use super::{ApprovalMode, State, bot::Look, client::Job};
 use rune::{
     Color, Cx, Cycle, DotCycle, DotCycleDot, El, FileDialogOptions, ScrollSpec, SurfaceFit,
     TextStyle, Tx, col, el, row, spacer, text, text_input,
@@ -333,6 +333,13 @@ fn composer(s: &State, j: Option<&Job>, t: Theme) -> El {
             .scroll(ScrollSpec::default())
             .child(draft),
     );
+    let full_access = match j {
+        Some(job) if job.active() => job.approval_mode == "full",
+        _ => s.approval_mode == ApprovalMode::Full,
+    };
+    if full_access {
+        box_ = box_.child(mono("FULL ACCESS", 11., t.amber).key("full-access-warning"));
+    }
     let mut controls = row().w_full().center_y().gap(5.);
     if let Some(j) = j {
         controls = controls.child(mono(name(&j.project), 12., t.muted).shrink().truncate());
@@ -432,6 +439,7 @@ fn decisions(j: &Job, t: Theme, inline: bool) -> El {
                     job.id == id
                         && job.status == "Approval"
                         && job.prompt == prompt
+                        && (action != "allow-session" || job.session_allowed)
                         && !prompt.is_empty()
                 })
             {
@@ -439,18 +447,23 @@ fn decisions(j: &Job, t: Theme, inline: bool) -> El {
             }
         })
     };
-    row()
-        .w_full()
-        .center_y()
-        .gap(8.)
-        .child(
-            label("Allow this action?", 13., 550., t.amber)
-                .shrink()
-                .truncate(),
-        )
-        .child(spacer())
-        .child(button("deny", "Deny"))
-        .child(button("allow", "Allow once").fill(t.accent.alpha(0.22)))
+    let mut bar = row().w_full().center_y().gap(6.);
+    if j.session_allowed {
+        bar = bar.child(button("deny", "Deny")).child(spacer()).child(
+            button("allow-session", "Allow for session")
+                .help("Allow matching requests until this Codex turn ends"),
+        );
+    } else {
+        bar = bar
+            .child(
+                label("Allow this action?", 13., 550., t.amber)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(spacer())
+            .child(button("deny", "Deny"));
+    }
+    bar.child(button("allow", "Allow once").fill(t.accent.alpha(0.22)))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -588,7 +601,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .w_full()
                         .center_y()
                         .gap(7.)
-                        .child(look.worker_face(clock, i, active, 24.))
+                        .child(if w.status == "Failed" {
+                            look.alert(24.)
+                        } else {
+                            look.worker_face(clock, i, active, 24.)
+                        })
                         .child(mono(&w.name, 12., t.ink))
                         .child(
                             mono(
@@ -716,6 +733,74 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     })
 }
+fn approval_modes(s: &State, t: Theme) -> El {
+    use ApprovalMode::*;
+    let mut buttons = row().w_full().gap(5.);
+    for (mode, key, caption) in [
+        (Ask, "mode-ask", "Ask me"),
+        (Auto, "mode-auto", "Approve for me"),
+        (Full, "mode-full", "Full access"),
+    ] {
+        let mut button = t
+            .button(key, caption, move |s, _| {
+                s.confirm_full = mode == Full && s.approval_mode != Full;
+                if !s.confirm_full {
+                    s.approval_mode = mode;
+                }
+            })
+            .grow(1.)
+            .px(7.);
+        if mode == s.approval_mode {
+            let ink = if mode == Full { t.amber } else { t.accent };
+            button = button
+                .fill(ink.alpha(0.18))
+                .border(1., ink.alpha(0.7))
+                .label(format!("{caption}, selected"));
+        }
+        buttons = buttons.child(button);
+    }
+    let mut section = col()
+        .w_full()
+        .gap(8.)
+        .child(mono("APPROVAL MODE", 13., t.accent))
+        .child(buttons);
+    let (note, ink) = match s.approval_mode {
+        _ if s.confirm_full || s.approval_mode == Full => (
+            "Agent 0 can run commands, access files outside the project and use the network without asking. Applies to all projects until changed.",
+            t.amber,
+        ),
+        Ask => (
+            "Agent 0 works in the project sandbox. You review requests for more access.",
+            t.muted,
+        ),
+        _ => (
+            "Codex reviews eligible requests and may approve or deny them. The sandbox stays on. Reviews may use extra tokens.",
+            t.muted,
+        ),
+    };
+    section = section.child(label(note, 13., 440., ink).wrap().w_full());
+    if s.confirm_full {
+        section = section.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(spacer())
+                .child(t.button("cancel-full", "Cancel", |s, _| s.confirm_full = false))
+                .child(
+                    t.button("confirm-full", "Enable full access", |s, _| {
+                        s.approval_mode = Full;
+                        s.confirm_full = false;
+                    })
+                    .fill(t.amber.alpha(0.2)),
+                ),
+        );
+    }
+    if s.legacy_service {
+        section = section.child(label("Older service running. Finish active jobs, quit Agentry and reopen after a minute.", 13., 440., t.amber).wrap().w_full());
+    }
+    section
+}
 fn settings(s: &State, t: Theme, height: f32) -> El {
     let prompt_height = (height - 412.).clamp(132., 500.);
     let title = row()
@@ -735,7 +820,7 @@ fn settings(s: &State, t: Theme, height: f32) -> El {
         .color(t.ink)
         .placeholder("Leave blank to use the default instructions", t.muted)
         .on_edit(|s: &mut State| &mut s.instructions);
-    let note = "Saved when you go back. Changes apply from the next turn. Workers can edit files. Fable requires approval and may cost extra.";
+    let note = "Go back to save for future turns. Workers can edit files. Fable always asks and may cost extra.";
     let mut pane = col()
         .key("prefs")
         .w_full()
@@ -744,6 +829,8 @@ fn settings(s: &State, t: Theme, height: f32) -> El {
         .px(20.)
         .py(16.)
         .gap(11.)
+        .child(approval_modes(s, t))
+        .child(rule(t.line))
         .child(title)
         .child(
             col()

@@ -54,19 +54,25 @@ func TestTeam(t *testing.T) {
 	if got := call(t, b, Request{Action: "project", Project: root}); len(got.Projects) != 1 {
 		t.Fatal(got)
 	}
-	r := Request{Action: "new", Project: root, Text: "Fix the bug"}
+	r := Request{Action: "new", Project: root, Text: "Fix the bug", ApprovalMode: "auto"}
 	id := call(t, b, r).Selected
 	if id == "" {
 		t.Fatal("missing job")
 	}
 	j := waitFor(t, b, "Approval")
+	if j.ApprovalMode != "auto" {
+		t.Fatal("wrong mode", j.ApprovalMode)
+	}
 	if call(t, b, r).Error == "" {
 		t.Error("overlapping writer admitted")
 	}
 	if call(t, b, Request{Action: "allow", ID: id, PromptID: "stale"}).Error == "" {
 		t.Error("stale approval")
 	}
-	call(t, b, Request{Action: "allow", ID: id, PromptID: j.PromptID})
+	if !j.SessionAllowed {
+		t.Fatal("missing session decision")
+	}
+	call(t, b, Request{Action: "allow-session", ID: id, PromptID: j.PromptID})
 	j = waitFor(t, b, "Needs you")
 	call(t, b, Request{Action: "answer", ID: id, PromptID: j.PromptID, Text: "yes"})
 	j = waitFor(t, b, "Review")
@@ -107,7 +113,10 @@ assert tools[0]["name"]=="agentry_delegate"
 for tool in tools[:2]:
  assert tool["inputSchema"]["properties"]["model"]["enum"]==["opus","fable"]
 brief=req["params"]["developerInstructions"]
-send(id=2,result=dict(model="local test",thread={"id":"tid","ephemeral":True}))
+assert req["params"]["sandbox"]=="workspace-write" and req["params"]["approvalPolicy"]=="on-request"
+reviewer=req["params"]["approvalsReviewer"]
+assert reviewer in ("user","auto_review")
+send(id=2,result=dict(approvalPolicy="on-request",approvalsReviewer=reviewer,sandbox={"type":"workspaceWrite"},model="local test",thread={"id":"tid","ephemeral":True}))
 req=read()
 resume=req["method"]=="thread/inject_items"
 if resume:
@@ -133,8 +142,8 @@ else:
  event("item/tool/call",tool="agentry_research",arguments=dict(tasks=["Fix the bug A","Fix the bug B"]))
  team=read()["result"]
  assert team["success"] and team["contentItems"][0]["text"].count("Patch ready")==2
-event("item/commandExecution/requestApproval",command="test the fix")
-assert read()["result"]["decision"]=="accept"
+event("item/commandExecution/requestApproval",command="test the fix",availableDecisions=["accept","acceptForSession","decline"])
+assert read()["result"]["decision"]=="acceptForSession"
 event("item/tool/call",tool="agentry_ask",arguments=dict(question="Check again?"))
 assert read()["result"]["contentItems"][0]["text"]=="yes"
 send(method="item/completed",params=dict(item=dict(type="agentMessage",phase="final_answer",text="Verified patch")))
@@ -206,7 +215,7 @@ send(id=1,result={})
 assert read()["method"]=="initialized"
 r=read()
 assert r["method"]=="thread/start" and r["params"]["ephemeral"] and r["params"]["model"]=="new"
-send(id=2,result={"thread":{"id":"fresh","ephemeral":True},"model":"new"})
+send(id=2,result={"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"thread":{"id":"fresh","ephemeral":True},"model":"new"})
 r=read()
 assert r["method"]=="turn/start"
 items=r["params"]["input"]

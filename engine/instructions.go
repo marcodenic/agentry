@@ -43,7 +43,7 @@ func (b *board) delegate(j *Job, live *run, tasks []string, readOnly bool, args 
 			scope = fmt.Sprintf("%d read-only tasks", len(tasks))
 		}
 		question := fmt.Sprintf("Use Claude Fable for %s? This may spend extra usage credits.\n\n%s", scope, strings.Join(tasks, "\n\n"))
-		answer, err := b.ask(j, live, true, question)
+		answer, err := b.ask(j, live, oncePrompt, question)
 		if err != nil {
 			return nil, err
 		}

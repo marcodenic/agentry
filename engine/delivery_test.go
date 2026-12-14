@@ -42,7 +42,7 @@ read()
 send(id=1,result={})
 read()
 read()
-send(id=2,result={"thread":{"id":"thread","ephemeral":True}})
+send(id=2,result={"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"thread":{"id":"thread","ephemeral":True}})
 req=read()
 outcome=req['params']['input'][0]['text']
 send(id=4,result={"turn":{"id":"turn"}})

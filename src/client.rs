@@ -15,6 +15,7 @@ use std::{
 #[derive(Default, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Snapshot {
+    pub approval_modes: bool,
     pub revision: String,
     pub unchanged: bool,
     pub projects: Option<Vec<String>>,
@@ -42,6 +43,8 @@ pub struct Worker {
 #[derive(Default, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Job {
+    pub session_allowed: bool,
+    pub approval_mode: String,
     pub workers: Option<Vec<Worker>>,
     #[serde(rename = "ID")]
     pub id: String,
@@ -228,6 +231,7 @@ pub(super) fn apply(
             }
         }
     } else {
+        s.legacy_service = !reply.approval_modes;
         s.jobs = reply.jobs.unwrap_or_default();
         for job in &s.jobs {
             s.motions.update(job);

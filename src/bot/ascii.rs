@@ -201,16 +201,20 @@ impl Canvas {
         self.paint(center, ry.max(rx) + 0.04 * open, 1., surface, eyes);
     }
 
-    pub fn stroke(&mut self, a: Point, b: Point, r: f32) {
+    // A rounded segment with independently sized ends for the nib and alert stem.
+    pub fn stroke(&mut self, a: Point, b: Point, start: f32, end: f32) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = dx.hypot(dy);
-        let center = ((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+        if len < 0.001 {
+            return;
+        }
         self.paint(
-            center,
-            len * 0.5 + r,
+            ((a.0 + b.0) / 2., (a.1 + b.1) / 2.),
+            len * 0.5 + start.max(end),
             1.,
             |x, y| {
                 let t = ((x * dx + y * dy) / (len * len)).clamp(-0.5, 0.5);
+                let r = start + (end - start) * (t + 0.5);
                 1. - ((x - dx * t).powi(2) + (y - dy * t).powi(2)) / (r * r)
             },
             |_, _| false,

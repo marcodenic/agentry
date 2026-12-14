@@ -57,7 +57,7 @@ print(json.dumps(dict(type='result',result='Done')))
 			}()
 			if tc.decision != "" {
 				pending := waitFor(t, b, "Approval")
-				if !strings.Contains(pending.Question, "Fable") || !strings.Contains(pending.Question, "credits") {
+				if pending.SessionAllowed || !strings.Contains(pending.Question, "Fable") || !strings.Contains(pending.Question, "credits") {
 					t.Fatal(pending.Question)
 				}
 				if r := call(t, b, Request{Action: tc.decision, ID: j.ID, PromptID: pending.PromptID}); r.Error != "" {

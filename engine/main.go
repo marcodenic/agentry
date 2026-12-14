@@ -28,6 +28,8 @@ type Event struct {
 }
 type Worker struct{ Name, Brief, Status string }
 type Job struct {
+	SessionAllowed                                         bool   `json:",omitempty"`
+	ApprovalMode                                           string `json:",omitempty"`
 	StreamID, Stream                                       string `json:",omitempty"`
 	Workers                                                []Worker
 	Lead, WorkerModel                                      string
@@ -38,6 +40,7 @@ type Job struct {
 	Archived, RetryModel                                   bool
 }
 type Request struct {
+	ApprovalMode                                                  string
 	Instructions                                                  string
 	WaitMS                                                        int
 	Revision                                                      string
@@ -45,6 +48,7 @@ type Request struct {
 	Relay                                                         bool
 }
 type Result struct {
+	ApprovalModes   bool           `json:",omitempty"`
 	Streams         []StreamUpdate `json:",omitempty"`
 	Revision        string
 	Unchanged       bool
@@ -198,6 +202,7 @@ func load(path string) (*board, error) {
 			j.Status = "Stopped"
 			j.Question = ""
 			j.PromptID = ""
+			j.SessionAllowed = false
 			j.Update = "Service restarted. Send a message to resume."
 			b.save(j)
 		}
@@ -219,6 +224,7 @@ func (b *board) launch(j *Job, r Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	live := &run{ctx, cancel, make(chan steer, 8), make(chan Request, 1)}
 	b.live[j.ID] = live
+	j.ApprovalMode = r.ApprovalMode
 	j.RetryModel = false
 	j.Workers = nil
 	j.Started = time.Now().Unix()
@@ -241,6 +247,7 @@ func (b *board) launch(j *Job, r Request) {
 		j.StreamID, j.Stream = "", ""
 		j.Question = ""
 		j.PromptID = ""
+		j.SessionAllowed = false
 		switch {
 		case ctx.Err() != nil:
 			j.Status = "Stopped"
@@ -338,12 +345,15 @@ func (b *board) apply(r Request) (string, error) {
 		j.Status = "Done"
 		b.save(j)
 		return "", nil
-	case "allow", "deny", "answer":
+	case "allow", "allow-session", "deny", "answer":
 		if live == nil || j.PromptID == "" || j.PromptID != r.PromptID {
 			return "", errors.New("That request has expired")
 		}
 		if (j.Status == "Approval") != (r.Action != "answer") {
 			return "", errors.New("Unexpected answer")
+		}
+		if r.Action == "allow-session" && !j.SessionAllowed {
+			return "", errors.New("Session approval is unavailable for this request")
 		}
 		if r.Action != "answer" {
 			// Older panels included the entire editor in every request.
@@ -351,6 +361,7 @@ func (b *board) apply(r Request) (string, error) {
 		}
 		select {
 		case live.answers <- r:
+			j.SessionAllowed = false
 			j.PromptID = ""
 			j.Question = ""
 			j.Status = "Working"
@@ -416,6 +427,9 @@ func (b *board) apply(r Request) (string, error) {
 				return "", errors.New("Agent is busy")
 			}
 		}
+		if _, ok := policies[r.ApprovalMode]; !ok {
+			return "", errors.New("Unknown approval mode")
+		}
 		if len(b.live) >= 4 {
 			return "", errors.New("Four jobs are active. Finish one first.")
 		}
@@ -450,7 +464,7 @@ func (b *board) reply(r Request) []byte {
 		return data
 	}
 	id, err := b.apply(r)
-	result := Result{Revision: b.revision, Jobs: b.jobs, Projects: b.projects, Selected: id}
+	result := Result{ApprovalModes: true, Revision: b.revision, Jobs: b.jobs, Projects: b.projects, Selected: id}
 	if err != nil {
 		result.Error = err.Error()
 	}
